@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "Test rig scripts (draft/rig-plan.md). Install with: npm ci --ignore-scripts. SPDX-License-Identifier: FSL-1.1-MIT",
+  "description": "Test rig scripts (draft/rig-plan.md). Install with: npm ci --ignore-scripts.",
   "scripts": {
     "lint": "node lint-readonly.mjs"
   },
