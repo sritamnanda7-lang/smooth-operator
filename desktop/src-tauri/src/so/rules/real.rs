@@ -143,3 +143,18 @@ impl AppCatalog for SystemCatalog {
         list
     }
 }
+
+/// Debug builds only: the bundle ID of a `.app`, read with `/usr/bin/plutil` (handles XML and binary
+/// plists; no new dependency). Runs the program directly, no shell.
+#[cfg(debug_assertions)]
+pub fn bundle_id_of(app: &Path) -> Option<String> {
+    let out = std::process::Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+        .arg(app.join("Contents/Info.plist"))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let id = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !id.is_empty()).then_some(id)
+}

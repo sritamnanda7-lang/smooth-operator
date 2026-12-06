@@ -12,6 +12,7 @@ use crate::managers::audio::AudioRecordingManager;
 use crate::managers::model::ModelManager;
 use crate::managers::transcription::TranscriptionManager;
 use crate::settings::{get_settings, write_settings, AppSettings, ModelUnloadTimeout};
+use crate::so::exec::test_browser::{self, BrowserId};
 use crate::so::hotkey::watcher::TalkSink;
 use crate::so::rules::{SlowRouter, TranscriptRouter};
 use crate::so::settings::{self as so_settings, Platform};
@@ -113,9 +114,10 @@ pub fn setup(app: &AppHandle) {
     let panel = crate::so::panel::panel_out(app);
     let clock = Arc::new(crate::so::hotkey::SystemClock);
     let hotkey = Box::new(move || so_settings::load_hotkey(&app_for_hotkey, Platform::current()));
-    let router = fast_router(app);
+    let browser = configured_browser();
+    let router = fast_router(app, &browser);
     // With a runner, a brain plan with steps is executed; without one (no link, not macOS) step 4's lines stay.
-    let sink = Arc::new(match app_runner(app) {
+    let sink = Arc::new(match app_runner(app, browser) {
         Some(runner) => sink::SpeechSink::with_runner(
             recorder, transcriber, panel, clock, Arc::new(tap::StaticTap), Arc::new(real::WatcherStopper), hotkey, router, brain, runner,
         ),
@@ -130,12 +132,12 @@ pub fn setup(app: &AppHandle) {
 
 /// The plan executor (step 6), built once here; its tasks run on the speech delivery thread.
 #[cfg(target_os = "macos")]
-fn app_runner(app: &AppHandle) -> Option<Arc<dyn crate::so::rules::PlanRunner>> {
-    crate::so::exec::real::build(app).map(|e| e as Arc<dyn crate::so::rules::PlanRunner>)
+fn app_runner(app: &AppHandle, browser: BrowserId) -> Option<Arc<dyn crate::so::rules::PlanRunner>> {
+    crate::so::exec::real::build(app, browser).map(|e| e as Arc<dyn crate::so::rules::PlanRunner>)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn app_runner(_app: &AppHandle) -> Option<Arc<dyn crate::so::rules::PlanRunner>> {
+fn app_runner(_app: &AppHandle, _browser: BrowserId) -> Option<Arc<dyn crate::so::rules::PlanRunner>> {
     None
 }
 
@@ -161,15 +163,29 @@ fn fake_brain() -> Option<Arc<dyn SlowRouter>> {
     std::env::var(fake::ENV_FLAG).is_ok_and(|v| v == "1").then(fake::front)
 }
 
+/// The browser the app drives. Debug builds on a Mac only: `SO_TEST_BROWSER=<abs path to .app>` (read
+/// once, here) picks a test browser, checked by `test_browser::resolve`. Release builds: always real Chrome.
+#[cfg(debug_assertions)]
+#[cfg(target_os = "macos")]
+fn configured_browser() -> BrowserId {
+    let value = std::env::var(test_browser::ENV_FLAG).ok();
+    test_browser::resolve(value.as_deref(), &crate::so::rules::real::bundle_id_of)
+}
+
+#[cfg(not(all(debug_assertions, target_os = "macos")))]
+fn configured_browser() -> BrowserId {
+    test_browser::real_chrome()
+}
+
 /// The router that handles exact media and open/switch phrases (step 3). Other platforms keep step 2's
 /// pass-through until their own effects exist.
 #[cfg(target_os = "macos")]
-fn fast_router(app: &AppHandle) -> Arc<dyn TranscriptRouter> {
+fn fast_router(app: &AppHandle, browser: &BrowserId) -> Arc<dyn TranscriptRouter> {
     use crate::so::rules::{real, router::FastRouter};
     Arc::new(
         FastRouter::new(
             Arc::new(real::EnigoMediaKeys::new(app.clone())),
-            Arc::new(real::SystemCatalog),
+            crate::so::exec::real::catalog(browser),
             Arc::new(real::OpenLauncher),
             Arc::new(crate::so::hotkey::SystemClock),
         )
@@ -178,7 +194,7 @@ fn fast_router(app: &AppHandle) -> Arc<dyn TranscriptRouter> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn fast_router(_app: &AppHandle) -> Arc<dyn TranscriptRouter> {
+fn fast_router(_app: &AppHandle, _browser: &BrowserId) -> Arc<dyn TranscriptRouter> {
     Arc::new(crate::so::rules::PassThrough)
 }
 

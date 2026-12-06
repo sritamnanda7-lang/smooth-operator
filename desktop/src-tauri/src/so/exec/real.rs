@@ -10,7 +10,7 @@ use crate::so::hotkey::SystemClock;
 use crate::so::link::commands::LinkState;
 use crate::so::link::protocol::Command;
 use crate::so::link::server::{CmdReply, Link, LinkError};
-use crate::so::rules::apps::AppCatalog;
+use crate::so::rules::apps::{AppCatalog, AppEntry};
 use crate::so::rules::hands::AppLauncher;
 use crate::so::rules::real::{EnigoMediaKeys, OpenLauncher, SystemCatalog};
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeZone, Utc};
@@ -33,17 +33,44 @@ impl Browser for LinkBrowser {
 }
 
 /// Finds the browser (`BrowserId`, normally "Google Chrome") and opens it with `OpenLauncher` (starts it,
-/// or fronts it).
+/// or fronts it). A test browser (debug builds only) has a path: that exact `.app` is opened, and
+/// `/usr/bin/open` fronts it if it is already running.
 pub struct ChromeOpener {
     pub browser: BrowserId,
 }
 
 impl ChromeFront for ChromeOpener {
     fn front(&self) -> Result<(), FrontError> {
+        if let Some(path) = &self.browser.path {
+            return OpenLauncher.open(path).map_err(|_| FrontError::Failed);
+        }
         let chrome = SystemCatalog.list().into_iter().find(|a| a.name.eq_ignore_ascii_case("Google Chrome"));
         let Some(chrome) = chrome else { return Err(FrontError::NotInstalled) };
         OpenLauncher.open(&chrome.path).map_err(|_| FrontError::Failed)
     }
+}
+
+/// The installed-app list, with real Chrome swapped for the test browser when one is active: names that
+/// mean "Chrome" (`is_chrome_name`) then open the test browser, in the fast rules and for brain steps
+/// alike. With real Chrome (always, in release builds) the list is the system list, unchanged.
+pub struct BrowserCatalog {
+    inner: SystemCatalog,
+    browser: BrowserId,
+}
+
+impl AppCatalog for BrowserCatalog {
+    fn list(&self) -> Vec<AppEntry> {
+        let mut apps = self.inner.list();
+        if let Some(path) = &self.browser.path {
+            apps.retain(|a| !test_browser::is_chrome_name(&a.name));
+            apps.push(AppEntry { name: "Google Chrome".to_string(), path: path.clone(), running: false });
+        }
+        apps
+    }
+}
+
+pub fn catalog(browser: &BrowserId) -> Arc<dyn AppCatalog> {
+    Arc::new(BrowserCatalog { inner: SystemCatalog, browser: browser.clone() })
 }
 
 /// The Mac's own time zone, DST included (chrono reads it from the system).
@@ -60,16 +87,14 @@ impl WallClock for LocalWall {
 
 /// Builds the one executor with the real effects and registers it so quitting can stop its task.
 /// `None` if the link was not set up (the app then keeps step 4's behaviour).
-pub fn build(app: &AppHandle) -> Option<Arc<Executor>> {
+pub fn build(app: &AppHandle, browser: BrowserId) -> Option<Arc<Executor>> {
     let link = app.try_state::<Arc<Link>>()?.inner().clone();
-    // TODO(rig R2): read SO_TEST_BROWSER once at setup (debug builds only, like SO_DEBUG_INPUT in
-    // stt/mod.rs), call `test_browser::resolve`, and pass the result here. Until then: real Chrome.
-    let browser = test_browser::real_chrome();
+    let apps = catalog(&browser);
     let fx = Effects {
         browser: Arc::new(LinkBrowser(link)),
         chrome: Arc::new(ChromeOpener { browser }),
         media: Arc::new(EnigoMediaKeys::new(app.clone())),
-        apps: Arc::new(SystemCatalog),
+        apps,
         launcher: Arc::new(OpenLauncher),
         wall: Arc::new(LocalWall),
         clock: Arc::new(SystemClock),
