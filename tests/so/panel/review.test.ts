@@ -191,3 +191,43 @@ describe("W1 the review is scrollable by wheel (CSS) and the page stays IPC-free
     }
   });
 });
+
+// Review inc 4 SF2: Rust caps the draft at 16,000 characters (code points); JS string length counts UTF-16 code
+// units, so an emoji counts 2. The panel must show every character Rust will paste, and never cut a surrogate pair.
+describe("W1 emoji and astral characters in the review body (SF2)", () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const shown = (body: string) => {
+    expect(renderPayload(root, review(body))).toBe(true);
+    return bodyEl()!.textContent ?? "";
+  };
+
+  it("a 16,000-character body of emoji (32,000 code units) is shown in full", () => {
+    const body = "😀".repeat(16_000);
+    expect(Array.from(body).length).toBe(16_000);
+    expect(shown(body)).toBe(body);
+  });
+
+  it("a 16,000-character body with one emoji at the very end is shown in full (no cut inside the pair)", () => {
+    const body = "a".repeat(15_999) + "😀";
+    expect(Array.from(body).length).toBe(16_000);
+    const out = shown(body);
+    expect(out).toBe(body);
+    expect(lone.test(out)).toBe(false);
+  });
+
+  it("a mixed 16,000-character body (accents, CJK, emoji, newlines) equals the payload body", () => {
+    const unit = "café 漢字 😀\n<img src=x onerror=alert(1)> 🎉";
+    let body = "";
+    while (Array.from(body).length + Array.from(unit).length <= 16_000) body += unit;
+    body += "x".repeat(16_000 - Array.from(body).length);
+    expect(Array.from(body).length).toBe(16_000);
+    expect(shown(body)).toBe(body);
+    expect(root.querySelectorAll("img").length).toBe(0);
+  });
+
+  it("whatever is shown never contains a lone surrogate, even for a body far over the cap", () => {
+    for (const body of ["😀".repeat(40_000), "a" + "😀".repeat(40_000), "a".repeat(15_999) + "😀".repeat(5_000)]) {
+      expect(lone.test(shown(body))).toBe(false);
+    }
+  });
+});

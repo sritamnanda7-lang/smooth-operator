@@ -896,3 +896,9 @@ fn x24_chrome_comes_to_the_front_once_per_task_even_with_three_web_steps() {
     r.run(&[yt("e f")]);
     assert_eq!(r.chrome.fronts(), 2);
 }
+
+#[test]
+fn a_failed_cmd_v_says_to_check_accessibility_not_not_available_yet() {
+    let text = result_text(&sr(OpKind::DocsPaste, Res::Paste(PasteError::Keys)), false);
+    assert_eq!(text, "Couldn't press Cmd+V: check Accessibility in System Settings, then try again");
+}

@@ -222,11 +222,15 @@ fn a_press_on_an_approval_that_ran_out_says_so_and_frees_the_keys() {
     c.ctl.show_pending();
     c.clock.set(601_000);
     c.press(ChordKey::Enter, 700);
+    // Either the press finds the approval expired, or the desk's own expiry thread got there first
+    // (review inc 4 SF4): in both cases the note is shown, exactly once, and the keys are free.
+    wait("the ran-out note reached the panel", || c.ui.lines().iter().any(|x| x.text == EXPIRED_TEXT));
+    c.quiet();
     let l = c.ui.lines();
+    assert_eq!(l.iter().filter(|x| x.text == EXPIRED_TEXT).count(), 1, "shown exactly once: {l:?}");
     assert!(l.iter().any(|x| x.text == EXPIRED_TEXT && x.kind == Kind::Warn), "{l:?}");
     assert!(c.desk.parked().is_none() && !c.swallow.is_filled());
     assert!(c.act.evs().contains(&Ev::Expired));
-    c.quiet();
     assert!(c.runner.calls().is_empty());
 }
 

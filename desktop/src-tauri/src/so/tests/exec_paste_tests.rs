@@ -335,6 +335,28 @@ fn p6_a_failed_cmd_v_is_keys_and_the_clipboard_is_still_restored() {
     assert_restored(&before, &rows(&r.name));
 }
 
+/// Review inc 4 SF1: a Cmd+V that "failed" may still have reached Chrome (the chord can start just after the
+/// timeout), so the restore waits the settle exactly as after a success.
+#[test]
+fn p6_a_failed_cmd_v_waits_the_settle_before_the_clipboard_is_restored() {
+    let r = Rig::new("p6w");
+    let before = r.seed_user_clipboard();
+    r.keys.fail.store(true, Ordering::SeqCst);
+    let name = r.name.clone();
+    let at_sleep: Arc<Mutex<Option<Vec<Row>>>> = Arc::new(Mutex::new(None));
+    let a2 = at_sleep.clone();
+    *r.hook.lock().unwrap() = Some(Box::new(move || {
+        *a2.lock().unwrap() = Some(rows(&name));
+    }));
+    assert_eq!(r.paste(&|| Ok(())), Err(PasteError::Keys));
+    let e = r.events();
+    assert_eq!(e, vec!["cmd_v".to_string(), format!("sleep:{}", PASTE_SETTLE.as_millis())], "{e:?}");
+    let during = at_sleep.lock().unwrap().clone().expect("the settle ran");
+    assert_eq!(during.len(), 1, "during the settle the board still holds our one item");
+    assert_eq!(text_of(&during[0]).as_deref(), Some(NEW_TEXT), "our text, not yet the user's clipboard");
+    assert_restored(&before, &rows(&r.name));
+}
+
 // ---------- P7 ----------
 #[test]
 fn p7_another_write_during_ready_means_no_cmd_v_no_restore_and_a_clipboard_error() {
