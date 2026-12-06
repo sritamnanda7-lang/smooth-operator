@@ -6,7 +6,7 @@ use super::hotkey::session::{Mode, TalkEvent};
 use super::hotkey::watcher::TalkSink;
 use super::settings::HotkeyChoice;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
@@ -120,6 +120,9 @@ pub trait PanelOut: Send + Sync {
     fn sticky(&self) -> bool {
         false
     }
+    /// Is a review (not a plain line or warning) the last thing written to this panel, and not hidden since?
+    /// Every write sets it, so raw writers (warnings) clear it too. No default: each panel must answer.
+    fn review_shown(&self) -> bool;
 }
 
 /// What the panel does for a talk event.
@@ -218,9 +221,6 @@ pub struct TaggedPanel {
     newest: Mutex<u64>,
     /// Called after a hide that was applied (see `set_after_hide`). A `OnceLock` is a cell that is filled once.
     after_hide: OnceLock<Arc<dyn Fn() + Send + Sync>>,
-    /// The last write that landed was a review (and has not been hidden since). An `AtomicBool` is a flag any
-    /// thread may read without a lock. Written only while `newest` is held; read by `review_on_screen`.
-    review_up: AtomicBool,
 }
 
 impl TaggedPanel {
@@ -229,15 +229,14 @@ impl TaggedPanel {
             panel,
             newest: Mutex::new(0),
             after_hide: OnceLock::new(),
-            review_up: AtomicBool::new(false),
         }
     }
 
-    /// Is a review the thing on screen right now? Set by a show that landed with a review, cleared by a show that
-    /// landed without one and by a hide that was applied; never true while the panel is sticky (a warning covers
-    /// everything). Writes that were dropped (stale or sticky) change nothing. Takes no lock, so any thread may ask.
+    /// Is a review the thing on screen right now? The real panel remembers whether its last write was a review
+    /// (`review_shown`, also cleared by raw warnings); never true while sticky. Writes that were dropped (stale or
+    /// sticky) never reach the panel, so change nothing. Takes no lock, so any thread may ask.
     pub fn review_on_screen(&self) -> bool {
-        self.review_up.load(Ordering::SeqCst) && !self.panel.sticky()
+        self.panel.review_shown() && !self.panel.sticky()
     }
 
     /// Sets what runs after a hide that was applied (not a stale one that was dropped), once `newest` is
@@ -252,7 +251,6 @@ impl TaggedPanel {
             return;
         }
         *newest = talk_id;
-        self.review_up.store(payload.review.is_some(), Ordering::SeqCst);
         self.panel.show(payload);
     }
 
@@ -263,7 +261,6 @@ impl TaggedPanel {
                 return;
             }
             *newest = talk_id;
-            self.review_up.store(false, Ordering::SeqCst);
             self.panel.hide();
             set_last(None);
         }
@@ -457,7 +454,7 @@ pub fn create(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(LABEL) {
         let _ = win.set_ignore_cursor_events(true);
     }
-    app.manage(PanelHandle(Arc::new(TauriPanel { app: app.clone(), sticky: std::sync::atomic::AtomicBool::new(false) })));
+    app.manage(PanelHandle(Arc::new(TauriPanel { app: app.clone(), sticky: std::sync::atomic::AtomicBool::new(false), review: std::sync::atomic::AtomicBool::new(false) })));
 }
 
 /// Managed app state holding the real panel (so commands and start-up code can reach it).
@@ -471,9 +468,15 @@ pub fn panel_out(app: &AppHandle) -> Arc<dyn PanelOut> {
 struct TauriPanel {
     app: AppHandle,
     sticky: std::sync::atomic::AtomicBool,
+    /// The last show carried a review and no hide since (an `AtomicBool` is a flag any thread reads lock-free).
+    review: std::sync::atomic::AtomicBool,
 }
 
 impl PanelOut for TauriPanel {
+    fn review_shown(&self) -> bool {
+        self.review.load(Ordering::SeqCst)
+    }
+
     fn set_sticky(&self, on: bool) {
         self.sticky.store(on, Ordering::SeqCst);
     }
@@ -483,6 +486,7 @@ impl PanelOut for TauriPanel {
     }
 
     fn show(&self, payload: PanelPayload) {
+        self.review.store(payload.review.is_some(), Ordering::SeqCst);
         set_last(Some(payload.clone()));
         let app = self.app.clone();
         // Windows must be touched on the main thread.
@@ -497,6 +501,7 @@ impl PanelOut for TauriPanel {
     }
 
     fn hide(&self) {
+        self.review.store(false, Ordering::SeqCst);
         set_last(None);
         let app = self.app.clone();
         let _ = self.app.run_on_main_thread(move || {

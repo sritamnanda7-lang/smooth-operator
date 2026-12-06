@@ -208,6 +208,7 @@ pub fn say_via(ui: Arc<dyn ControlsUi>) -> Box<dyn Fn(Line) + Send + Sync> {
     })
 }
 
+/// Lives for the app's whole lifetime on purpose (no cycle: the UI never points back here).
 /// The controls' panel side, set once when the approval controls are built (`stt::attach_controls`).
 static TRAY_UI: OnceLock<Arc<dyn ControlsUi>> = OnceLock::new();
 

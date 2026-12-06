@@ -52,10 +52,8 @@ pub trait ControlsUi: Send + Sync {
     fn show_lines(&self, owner: u64, lines: Vec<Line>);
     /// Hide what `owner` showed after `secs`, unless something newer is on screen.
     fn hide_after(&self, owner: u64, secs: u64);
-    /// Is a review the thing on screen right now? Default true (a fake without a panel).
-    fn review_on_screen(&self) -> bool {
-        true
-    }
+    /// Is a review the thing on screen right now? No default: every implementor must answer.
+    fn review_on_screen(&self) -> bool;
 }
 
 /// The real `Controls`: chords go to the `Desk`; an approval runs the rest of its task on the `so-resume`
