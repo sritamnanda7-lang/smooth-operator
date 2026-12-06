@@ -70,6 +70,13 @@ describe("browser.sh (R1)", () => {
     expect(c).toContain("^Authority=$CERT");
     for (const bad of ["xattr", "spctl", "add-trusted-cert", "security import", "sudo"]) expect(c.includes(bad), bad).toBe(false);
   });
+  it("main executable is a compiled stub that execs the launch script in Resources (macOS refuses script mains)", () => {
+    expect(c).toContain('cat > "$APP/Contents/Resources/so-test-browser.sh" <<LAUNCH');
+    expect(c).not.toContain('cat > "$APP/Contents/MacOS/');
+    expect(c).toMatch(/clang [^\n]*-o "\$APP\/Contents\/MacOS\/so-test-browser" - <<'STUB'/);
+    expect(c).toContain('"%s/../Resources/so-test-browser.sh"');
+    expect(c).toContain("execv(script, argv)");
+  });
   it("reads the port from DevToolsActivePort and quits by CfT bundle id only", () => {
     expect(c).toContain("DevToolsActivePort");
     expect(c).toContain('lsappinfo find "bundleid=$CFT_ID"');

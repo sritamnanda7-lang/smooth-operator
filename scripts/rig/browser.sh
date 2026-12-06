@@ -9,7 +9,7 @@
 # The wrapper adds --remote-debugging-port=0 ONLY while the file ~/so-rig/rig-run exists (run.sh creates and
 # removes it), and ALWAYS loads the extension: this repo's chrome-extension/, or the folder named on the single line
 # of ~/so-rig/ext-dir when run.sh wrote one. The wrapper is signed with the local "SO Debug" cert (never the release
-# cert), so a one-time "Open Anyway" approval survives rebuilds.
+# cert). Its main executable is a compiled stub (needs clang) that runs Contents/Resources/so-test-browser.sh.
 set -euo pipefail
 
 # ---- PIN THESE TWO BEFORE THE FIRST BUILD (founder-approved pins, plan Q3). The script refuses to run with
@@ -57,7 +57,7 @@ build() {
   [ -n "$bin" ] || { echo "browser.sh: CfT binary not found after unzip" >&2; exit 1; }
 
   rm -rf "$APP"
-  mkdir -p "$APP/Contents/MacOS"
+  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
   cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -70,7 +70,7 @@ build() {
 </dict></plist>
 PLIST
   # Launch script: flags are fixed here; only an extension-folder override and the debug-port switch come from files.
-  cat > "$APP/Contents/MacOS/so-test-browser" <<LAUNCH
+  cat > "$APP/Contents/Resources/so-test-browser.sh" <<LAUNCH
 #!/bin/bash
 RIG="$RIG"
 FLAGS=(--user-data-dir="\$RIG/profile" --no-first-run --no-default-browser-check)
@@ -80,7 +80,25 @@ FLAGS+=(--load-extension="\$EXT")
 if [ -f "\$RIG/rig-run" ]; then FLAGS+=(--remote-debugging-port=0); fi
 exec "$bin" "\${FLAGS[@]}" "\$@"
 LAUNCH
-  chmod 755 "$APP/Contents/MacOS/so-test-browser"
+  chmod 755 "$APP/Contents/Resources/so-test-browser.sh"
+  # macOS 26 LaunchServices refuses a bundle whose main executable is a script (open: error -10669), so the main
+  # executable is a tiny compiled stub that execs the script above with the same arguments.
+  clang -O2 -Wall -Werror -x c -o "$APP/Contents/MacOS/so-test-browser" - <<'STUB'
+#include <libgen.h>
+#include <mach-o/dyld.h>
+#include <stdio.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  char exe[4096], script[4200];
+  uint32_t n = sizeof exe;
+  if (argc < 1 || _NSGetExecutablePath(exe, &n) != 0) return 1;
+  snprintf(script, sizeof script, "%s/../Resources/so-test-browser.sh", dirname(exe));
+  argv[0] = script;
+  execv(script, argv);
+  perror("so-test-browser: execv");
+  return 1;
+}
+STUB
   codesign --force --sign "$CERT" "$APP"
   local info; info=$(codesign -dvv "$APP" 2>&1)
   grep -q "^Authority=$CERT\$" <<<"$info" || { echo "browser.sh: wrapper is not signed by $CERT" >&2; exit 1; }
