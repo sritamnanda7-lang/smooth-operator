@@ -78,7 +78,7 @@ describe("step6.json", () => {
   });
   it("F8 quits mid-task, then checks that nothing further navigates (no /watch tab required)", () => {
     expect(row("F8").interrupt).toMatchObject({ quitAfterMs: 1500 });
-    expect(row("F8").checks).toEqual(["no_navigation"]);
+    expect(row("F8").checks).toEqual(["no_navigation"]); // the check also fails on more than one YouTube tab
     expect(row("F8").checkParams.no_navigation).toEqual({ quietMs: 5000 });
   });
   it("F10 spans F2-F8 and checks cursor and real Chrome", () => {

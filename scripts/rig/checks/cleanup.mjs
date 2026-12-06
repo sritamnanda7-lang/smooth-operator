@@ -8,6 +8,7 @@
 // somewhere else: every click is on a role+name locator scoped to the one page found by URL.
 import { connect, pagesOn } from "./_cdp.mjs";
 import { TEST_ACCOUNT_RE, exactlyOneAccount, isAccountZeroUrl, isTestIdentityAmong } from "../lib/account.mjs";
+import { isDismissName } from "../lib/notice.mjs";
 
 const DOC_EDIT = /^\/document\/(?:u\/\d+\/)?d\/[\w-]+\/edit/;
 export const OPS = ["discard_event", "trash_doc", "verify_day_empty"];
@@ -43,13 +44,15 @@ function zeroPagesOn(context, host, pathRe) {
 
 /**
  * Google shows one-button notices (e.g. "Calendar is now available in dark mode!" / "Got it", seen on the Mac
- * 2026-12-06) as an alertdialog that swallows every click. Dismiss only an alertdialog with exactly one button.
+ * 2026-12-06) as an alertdialog that swallows every click. Dismiss only an alertdialog with exactly one button whose name is Got it / OK / Dismiss / No thanks.
  */
 async function dismissNotice(page) {
   const dlg = page.locator('[role="alertdialog"]');
   if ((await dlg.count()) !== 1 || !(await dlg.isVisible())) return;
   const btn = dlg.locator('button, [role="button"]');
-  if ((await btn.count()) === 1) await btn.click({ timeout: 3000 }).catch(() => {});
+  if ((await btn.count()) !== 1) return;
+  const name = (await btn.getAttribute("aria-label")) || (await btn.textContent());
+  if (isDismissName(name)) await btn.click({ timeout: 3000 }).catch(() => {});
 }
 
 async function discardEvent(context) {

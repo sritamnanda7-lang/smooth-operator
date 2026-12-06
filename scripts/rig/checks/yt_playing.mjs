@@ -27,7 +27,7 @@ export async function runCheck({ context }, params = {}) {
   let a = await page.evaluate(read);
   if (a.path.startsWith("/shorts/")) return { pass: false, code: "is_short" };
   // Ads (res=11 in the app log; .ad-showing in the player) are waited out, then reported as inconclusive, not a fail.
-  const adWait = Number.isInteger(params.adWaitMs) ? params.adWaitMs : AD_WAIT_MS;
+  const adWait = Number.isInteger(params.adWaitMs) ? Math.min(60000, Math.max(0, params.adWaitMs)) : AD_WAIT_MS;
   for (const t0 = Date.now(); a.ad && Date.now() - t0 < adWait; ) {
     await sleep(1000);
     a = await page.evaluate(read);

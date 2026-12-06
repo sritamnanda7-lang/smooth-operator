@@ -131,6 +131,7 @@ prune_shots() { [ -d "$RIG/shots" ] || return 0; find "$RIG/shots" -type f -mtim
 stop() {
   quit_app
   "$REPO/scripts/rig/browser.sh" quit
+  rm -f "$RIG/ext-dir"                   # the next launch falls back to the default extension
   rm -f "$RIG/rig-run"                   # port closes with the browser; marker gone so the next launch has no port
   [ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null || true
   rm -f "$PIDFILE"

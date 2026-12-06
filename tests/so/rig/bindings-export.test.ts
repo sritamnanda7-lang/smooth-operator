@@ -16,11 +16,18 @@ describe("SO Debug launcher (build-debug.sh)", () => {
     expect(sh).toMatch(/clang [^\n]*-o "\$APP\/Contents\/MacOS\/\$EXE" - <<'STUB'/);
   });
   it("chdir()s to a writable rig folder, then execv()s (never spawns) the real binary", () => {
-    expect(sh).toContain('snprintf(run, sizeof run, "%s/run", rig);');
+    expect(sh).toContain(`snprintf(run, sizeof run, "%s/run", rig) >= (int)sizeof run`);
     expect(sh).toContain("chdir(run)");
     expect(sh).toContain("execv(real, argv)");
     expect(sh).not.toMatch(/posix_spawn|fork\(|system\(/);
     expect(sh.indexOf("chdir(run)")).toBeLessThan(sh.indexOf("execv(real, argv)"));
+  });
+  it("refuses on path truncation and tightens existing rig folders to 0700", () => {
+    expect(sh).toMatch(/snprintf\(real, sizeof real, "%s-bin", exe\) >= \(int\)sizeof real/);
+    expect((sh.match(/>= \(int\)sizeof/g) ?? []).length).toBe(4);
+    expect(sh).toContain("path too long");
+    expect(sh).toContain("chmod(rig, 0700); chmod(run, 0700); chmod(src, 0700);");
+    expect(sh.indexOf("path too long")).toBeLessThan(sh.indexOf("chdir(run)"));
   });
   it("signs the real binary and the bundle with the SO Debug cert only", () => {
     expect(sh).toContain('codesign --force --sign "$CERT" --entitlements "$ENT" "$APP/Contents/MacOS/$EXE-bin"');

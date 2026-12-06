@@ -53,11 +53,12 @@ int main(int argc, char **argv) {
   uint32_t n = sizeof exe;
   const char *home = getenv("HOME");
   if (argc < 1 || !home || _NSGetExecutablePath(exe, &n) != 0) return 1;
-  snprintf(real, sizeof real, "%s-bin", exe);
-  snprintf(rig, sizeof rig, "%s/so-rig", home);
-  snprintf(run, sizeof run, "%s/run", rig);
-  snprintf(src, sizeof src, "%s/src", rig);
+  if (snprintf(real, sizeof real, "%s-bin", exe) >= (int)sizeof real ||
+      snprintf(rig, sizeof rig, "%s/so-rig", home) >= (int)sizeof rig ||
+      snprintf(run, sizeof run, "%s/run", rig) >= (int)sizeof run ||
+      snprintf(src, sizeof src, "%s/src", rig) >= (int)sizeof src) { fprintf(stderr, "so-debug: path too long\n"); return 1; }
   mkdir(rig, 0700); mkdir(run, 0700); mkdir(src, 0700);
+  chmod(rig, 0700); chmod(run, 0700); chmod(src, 0700);
   if (chdir(run) != 0) { perror("so-debug: chdir"); return 1; }
   argv[0] = real;
   execv(real, argv);
