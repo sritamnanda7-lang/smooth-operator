@@ -83,26 +83,45 @@ impl AppLauncher for OpenLauncher {
         if !app.is_absolute() {
             return Err("not an absolute path".into());
         }
-        let mut child = std::process::Command::new("/usr/bin/open")
-            .arg(app)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let start = Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => return Ok(()),
-                Ok(Some(_)) => return Err("open failed".into()),
-                Ok(None) if start.elapsed() < OPEN_WAIT => std::thread::sleep(Duration::from_millis(10)),
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("open timed out".into());
-                }
-                Err(e) => return Err(e.to_string()),
+        run_open(std::process::Command::new("/usr/bin/open").arg(app))
+    }
+}
+
+impl OpenLauncher {
+    /// Fronts a running app by bundle ID (`/usr/bin/open -b <id>`), without relaunching it. Only a
+    /// plain reverse-DNS ID is passed on, so the value can never be read as an option.
+    pub fn open_bundle(&self, bundle_id: &str) -> Result<(), String> {
+        let plain = !bundle_id.is_empty() && bundle_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        if !plain || bundle_id.starts_with('-') {
+            return Err("not a bundle id".into());
+        }
+        run_open(std::process::Command::new("/usr/bin/open").args(["-b", bundle_id]))
+    }
+
+    /// True if an app with this bundle ID is running now (asks `NSWorkspace`).
+    pub fn is_running(bundle_id: &str) -> bool {
+        NSWorkspace::sharedWorkspace()
+            .runningApplications()
+            .iter()
+            .any(|a| a.bundleIdentifier().is_some_and(|b| b.to_string() == bundle_id))
+    }
+}
+
+/// Runs a prepared `open` command and waits up to `OPEN_WAIT` for it to report back.
+fn run_open(cmd: &mut std::process::Command) -> Result<(), String> {
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("open failed".into()),
+            Ok(None) if start.elapsed() < OPEN_WAIT => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("open timed out".into());
             }
+            Err(e) => return Err(e.to_string()),
         }
     }
 }
@@ -142,4 +161,19 @@ impl AppCatalog for SystemCatalog {
         }
         list
     }
+}
+
+/// Debug builds only: the bundle ID of a `.app`, read with `/usr/bin/plutil` (handles XML and binary
+/// plists; no new dependency). Runs the program directly, no shell.
+#[cfg(debug_assertions)]
+pub fn bundle_id_of(app: &Path) -> Option<String> {
+    let out = std::process::Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+        .arg(app.join("Contents/Info.plist"))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let id = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !id.is_empty()).then_some(id)
 }

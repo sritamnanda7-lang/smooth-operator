@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "suite": "step6",
+  "step": 6,
+  "note": "Plan: draft/rig-plan.md R7. Rows from output/step-6-plan.md (F2-F10, V1-V5) and draft/step-6-founder-script.md. F2-F10 run with the brain fake (SO_BRAIN_FAKE=1), which answers only its trigger phrases (brain/fake.rs: fake play/calendar/docs/chain; any other phrase gets a YouTube+next plan), so F rows send those and the founder phrases stay on the real-brain V rows; V rows use the real Gemini free tier. Data only: nothing sensitive, no page text.",
+  "rows": [
+    { "row": "F0", "tag": "SPOT", "reason": "permission warning: CfT --load-extension does not show real-Chrome behaviour" },
+    { "row": "F1", "tag": "SPOT", "reason": "release-app pairing in real Chrome" },
+    { "row": "F2", "tag": "AUTO", "brain": "fake", "pre": "browser_quit", "phrase": "fake play", "checks": ["yt_playing", "front_is_test_browser", "cursor_unmoved", "real_chrome_never_started"], "timeoutMs": 60000 },
+    { "row": "F3", "tag": "AUTO", "brain": "fake", "phrase": "Pause", "checks": ["yt_playing"], "checkParams": { "yt_playing": { "expectPaused": true } }, "timeoutMs": 15000 },
+    { "row": "F4", "tag": "AUTO", "brain": "fake", "pre": "youtube_tab_open", "phrase": "fake play", "checks": ["tab_reuse", "yt_playing"], "checkParams": { "tab_reuse": { "maxTabs": 1 } }, "timeoutMs": 60000 },
+    { "row": "F5", "tag": "AUTO", "brain": "fake", "phrase": "fake calendar", "checks": ["cal_fields"], "checkParams": { "cal_fields": { "title": "Review", "startHour24": 15, "durationMin": 60 } }, "cleanup": "event", "timeoutMs": 60000 },
+    { "row": "F6", "tag": "AUTO", "brain": "fake", "phrase": "fake docs", "checks": ["doc_open"], "checkParams": { "doc_open": { "maxChars": 0 } }, "cleanup": "doc", "timeoutMs": 60000 },
+    { "row": "F7", "tag": "AUTO", "brain": "fake", "phrase": "fake chain", "checks": ["cal_fields", "yt_playing"], "checkParams": { "cal_fields": { "title": "Sync", "startHour24": 10, "durationMin": 60 } }, "cleanup": "event", "timeoutMs": 90000 },
+    { "row": "F8", "tag": "AUTO", "brain": "fake", "phrase": "fake play", "interrupt": { "quitAfterMs": 1500, "settleMs": 2000 }, "checks": ["no_navigation"], "checkParams": { "no_navigation": { "quietMs": 5000 } }, "timeoutMs": 30000 },
+    { "row": "F9", "tag": "SPOT", "reason": "the rig must not open pages: the extension popup is a browser-owned page, so a human looks at it" },
+    { "row": "F10", "tag": "AUTO", "brain": "fake", "kind": "invariant", "span": ["F2", "F8"], "checks": ["cursor_unmoved", "real_chrome_never_started"], "timeoutMs": 5000 },
+    { "row": "V1", "tag": "AUTO", "brain": "real", "label": "debug/CfT/typed", "pre": "none", "phrase": "Play Blinding Lights on YouTube", "runs": 10, "minPasses": 9, "maxMs": 3000, "checks": ["yt_playing"], "timeoutMs": 60000 },
+    { "row": "V2", "tag": "AUTO", "brain": "real", "label": "debug/CfT/typed", "perPhrase": [
+        { "phrase": "Meeting tomorrow 3pm called Review", "checkParams": { "cal_fields": { "title": "Review", "startHour24": 15, "durationMin": 60 } } },
+        { "phrase": "Add a calendar event Friday at 10 called Dentist", "checkParams": { "cal_fields": { "title": "Dentist", "startHour24": 10, "durationMin": 60 } } }
+      ], "checks": ["cal_fields"], "cleanup": "event", "timeoutMs": 60000 },
+    { "row": "V3", "tag": "AUTO", "brain": "real", "label": "debug/CfT/typed", "phrase": "Open Chrome, search YouTube for jazz, and play the top one", "checks": ["yt_playing", "front_is_test_browser"], "timeoutMs": 90000 },
+    { "row": "V4", "tag": "SPOT", "reason": "later: noisy speech needs recordings (R6 plus noise)" },
+    { "row": "V5", "tag": "AUTO", "brain": "real", "label": "debug/CfT/typed", "perPhrase": [
+        { "phrase": "Pause", "expect": "fast_rule" },
+        { "phrase": "Play", "expect": "fast_rule" },
+        { "phrase": "Next track", "expect": "fast_rule" },
+        { "phrase": "Open Spotify", "expect": "opened_or_not_found" },
+        { "phrase": "Switch to Chrome", "expect": "fast_rule" },
+        { "phrase": "Play Hello", "expect": "asks_question" },
+        { "phrase": "Schedule a meeting", "expect": "asks_question" },
+        { "phrase": "Send it to him", "expect": "asks_question" },
+        { "phrase": "Send a WhatsApp message to Mom", "expect": "unsupported" },
+        { "phrase": "Open Safari and go to apple.com", "expect": "unsupported" },
+        { "phrase": "Ask ChatGPT to summarize this page", "expect": "unsupported" }
+      ], "checks": [], "timeoutMs": 30000 }
+  ]
+}

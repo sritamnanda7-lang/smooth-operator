@@ -277,6 +277,7 @@ path = [
   "NOTICE",
   "bun.lock",
   "desktop/src-tauri/icons/128x128.png",
+  "desktop/src-tauri/tauri.debug.json",
   "desktop/src-tauri/icons/128x128@2x.png",
   "desktop/src-tauri/icons/32x32.png",
   "desktop/src-tauri/icons/64x64.png",

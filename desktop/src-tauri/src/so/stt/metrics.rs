@@ -21,3 +21,13 @@ pub fn transcribed(ms: u64, chars: usize, model_state: u8, ok: bool) {
 pub fn timer_end(reason: u8) {
     log::info!("stt timer_end reason={reason}");
 }
+
+/// Debug builds only: which test browser was chosen. `active` true = accepted, false = rejected.
+#[cfg(debug_assertions)]
+pub fn test_browser(active: bool) {
+    if active {
+        log::info!("test_browser=active");
+    } else {
+        log::info!("test_browser=rejected");
+    }
+}
