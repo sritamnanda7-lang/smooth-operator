@@ -21,6 +21,15 @@ export function isTestIdentity(label, testAccount) {
 }
 
 /**
+ * myaccount.google.com has several "Google Account…" controls; only one (the account switcher) names an address
+ * (verified on the Mac, 2026-12-06). True only if exactly one label names an address and it is the test account.
+ */
+export function isTestIdentityAmong(labels, testAccount) {
+  const named = (labels ?? []).filter((l) => emailsIn(l).length > 0);
+  return named.length === 1 && isTestIdentity(named[0], testAccount);
+}
+
+/**
  * Where a probe of `/u/1/` landed. Google keeps /u/1/ only when a second account is signed in; with exactly one it
  * redirects to /u/0/. True = exactly one account (the probe lost its /u/1/).
  */

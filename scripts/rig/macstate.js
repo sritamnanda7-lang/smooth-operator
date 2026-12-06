@@ -4,9 +4,12 @@
 // HMAC-SHA256 (base64) of the plain-text flavour, keyed with a per-run salt given as the first argument (a plain
 // hash of a short clipboard could be guessed offline; a salted one is only comparable within one run; the field is
 // still called `sha256` in the snapshot). The text itself is never read into a JS string and never
-// printed. Uses the ObjC bridge only (AppKit, CommonCrypto): no System Events, so no Automation prompt.
+// printed. Uses the ObjC bridge only (AppKit, CCHmac bound from libSystem): no System Events, so no Automation prompt.
 ObjC.import("AppKit");
-ObjC.import("CommonCrypto");
+// CommonCrypto has no bridge-support file on macOS 26 (ObjC.import fails: -2700), so CCHmac (libSystem) is bound
+// directly. kCCHmacAlgSHA256 = 2 (CommonHMAC.h).
+ObjC.bindFunction("CCHmac", ["void", ["int", "void *", "unsigned long", "void *", "unsigned long", "void *"]]);
+const kCCHmacAlgSHA256 = 2;
 
 function run(argv) {
   const salt = argv && argv.length > 0 ? String(argv[0]) : "";
@@ -20,7 +23,7 @@ function run(argv) {
   if (data && !data.isNil() && data.length > 0) {
     const key = $(salt).dataUsingEncoding($.NSUTF8StringEncoding);
     const out = $.NSMutableData.dataWithLength(32);
-    $.CCHmac($.kCCHmacAlgSHA256, key.bytes, key.length, data.bytes, data.length, out.mutableBytes);
+    $.CCHmac(kCCHmacAlgSHA256, key.bytes, key.length, data.bytes, data.length, out.mutableBytes);
     digest = ObjC.unwrap(out.base64EncodedStringWithOptions(0));
   }
   return JSON.stringify({

@@ -32,13 +32,20 @@ describe("step6.json", () => {
       expect(row(id).label, id).toBe(LABEL);
     }
   });
-  it("uses the exact phrases of the founder script", () => {
-    expect(row("F2").phrase).toBe("Play Blinding Lights on YouTube");
-    expect(row("F3").phrase).toBe("Pause");
-    expect(row("F4").phrase).toBe("Play Levitating on YouTube");
-    expect(row("F5").phrase).toBe("Meeting tomorrow 3pm called Review");
-    expect(row("F6").phrase).toBe("New Google Doc, 300-word essay on causes of WWII");
-    expect(row("F7").phrase).toBe("Add a meeting Friday at 10 called Sync, then play Halo on YouTube");
+  it("fake-brain F rows send the fake brain's trigger phrases (brain/fake.rs ignores any other phrase)", () => {
+    // Verified on the Mac 2026-12-06: founder phrases on the fake brain all got the default YouTube+next plan.
+    expect(row("F2").phrase).toBe("fake play");
+    expect(row("F3").phrase).toBe("Pause"); // fast rule, no brain
+    expect(row("F4").phrase).toBe("fake play");
+    expect(row("F5").phrase).toBe("fake calendar");
+    expect(row("F6").phrase).toBe("fake docs");
+    expect(row("F7").phrase).toBe("fake chain");
+    expect(row("F8").phrase).toBe("fake play");
+    const fake = readFileSync(join(import.meta.dirname, "..", "..", "..", "desktop", "src-tauri", "src", "so", "brain", "fake.rs"), "utf8");
+    for (const p of ["fake play", "fake calendar", "fake docs", "fake chain"]) expect(fake).toContain(`starts("${p}")`);
+  });
+  it("real-brain V rows keep the founder script's phrases", () => {
+    expect(row("V1").phrase).toBe("Play Blinding Lights on YouTube");
     expect(row("V3").phrase).toBe("Open Chrome, search YouTube for jazz, and play the top one");
   });
   it("V1 is 10 runs, needs 9, and times typed input to playing within 3000 ms", () => {

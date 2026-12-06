@@ -56,6 +56,10 @@ describe("macstate.js (static promises)", () => {
     expect(code).toContain("CCHmac");
     expect(code).toContain("kCCHmacAlgSHA256");
     expect(code).not.toContain("CC_SHA256");
+    // macOS 26 has no bridge support for CommonCrypto: bind CCHmac (libSystem) instead of importing the framework.
+    expect(code).toContain('ObjC.bindFunction("CCHmac"');
+    expect(code).not.toContain('ObjC.import("CommonCrypto")');
+    expect(code).toMatch(/const kCCHmacAlgSHA256 = 2;/);
   });
   it("keys the digest with a per-run salt passed as an argument, and refuses to run without one", () => {
     expect(code).toMatch(/function run\(argv\)/);

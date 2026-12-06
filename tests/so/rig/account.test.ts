@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { emailsIn, exactlyOneAccount, isAccountZeroUrl, isTestIdentity } from "../../../scripts/rig/lib/account.mjs";
+import { emailsIn, exactlyOneAccount, isAccountZeroUrl, isTestIdentity, isTestIdentityAmong } from "../../../scripts/rig/lib/account.mjs";
 
 const RIG = join(import.meta.dirname, "..", "..", "..", "scripts", "rig");
 const ME = "so.rig.tester@gmail.com";
@@ -65,7 +65,7 @@ describe("cleanup.mjs uses them (static)", () => {
   it("confirmTestAccount probes /u/1/ and reads the account control, not the page text", () => {
     expect(src).toContain("/calendar/u/1/");
     expect(src).toContain("exactlyOneAccount(");
-    expect(src).toContain("isTestIdentity(");
+    expect(src).toContain("isTestIdentityAmong(");
     expect(src).not.toMatch(/innerText|includes\(e\.toLowerCase/);
   });
   it("every page it may change is filtered to /u/0/ and none is found by pagesOn alone", () => {
@@ -76,5 +76,17 @@ describe("cleanup.mjs uses them (static)", () => {
   });
   it("the test account address is never logged or returned", () => {
     expect(src).not.toMatch(/console\.(log|error)\([^)]*(email|SO_RIG_TEST_ACCOUNT)/);
+  });
+});
+
+describe("isTestIdentityAmong: several account controls, exactly one names an address (Mac census 2026-12-06)", () => {
+  it("passes when the only labelled control is the test account", () => {
+    expect(isTestIdentityAmong(["Google Account", "Google Account settings", `Google Account: Rig Tester (${ME})`], ME)).toBe(true);
+  });
+  it("fails with no address, two addresses, or another account", () => {
+    expect(isTestIdentityAmong(["Google Account", "Google Account settings"], ME)).toBe(false);
+    expect(isTestIdentityAmong([`Google Account: A (${ME})`, "Google Account: B (other@example.com)"], ME)).toBe(false);
+    expect(isTestIdentityAmong(["Google Account: B (other@example.com)"], ME)).toBe(false);
+    expect(isTestIdentityAmong([], ME)).toBe(false);
   });
 });

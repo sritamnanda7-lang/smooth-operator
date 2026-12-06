@@ -7,7 +7,7 @@
 // spike S2 (see scripts/rig/README.md). A wrong selector gives INCONCLUSIVE ("selector_not_found"), never a click
 // somewhere else: every click is on a role+name locator scoped to the one page found by URL.
 import { connect, pagesOn } from "./_cdp.mjs";
-import { TEST_ACCOUNT_RE, exactlyOneAccount, isAccountZeroUrl, isTestIdentity } from "../lib/account.mjs";
+import { TEST_ACCOUNT_RE, exactlyOneAccount, isAccountZeroUrl, isTestIdentityAmong } from "../lib/account.mjs";
 
 const DOC_EDIT = /^\/document\/(?:u\/\d+\/)?d\/[\w-]+\/edit/;
 export const OPS = ["discard_event", "trash_doc", "verify_day_empty"];
@@ -25,11 +25,10 @@ export async function confirmTestAccount(context, email = process.env.SO_RIG_TES
     if (!exactlyOneAccount(page.url())) return false;
     await page.goto("https://myaccount.google.com/", { waitUntil: "domcontentloaded", timeout: 20000 });
     if (new URL(page.url()).hostname !== "myaccount.google.com") return false; // redirected to a sign-in page
-    const label = await page.evaluate(() => {
-      const el = document.querySelector('a[aria-label^="Google Account"], button[aria-label^="Google Account"]');
-      return el ? el.getAttribute("aria-label") : "";
-    });
-    return isTestIdentity(label, email);
+    const labels = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('a[aria-label^="Google Account"], button[aria-label^="Google Account"]')).map((el) => el.getAttribute("aria-label") ?? ""),
+    );
+    return isTestIdentityAmong(labels, email);
   } catch {
     return false;
   } finally {
@@ -42,13 +41,30 @@ function zeroPagesOn(context, host, pathRe) {
   return pagesOn(context, host, pathRe).filter((p) => isAccountZeroUrl(p.url()));
 }
 
+/**
+ * Google shows one-button notices (e.g. "Calendar is now available in dark mode!" / "Got it", seen on the Mac
+ * 2026-12-06) as an alertdialog that swallows every click. Dismiss only an alertdialog with exactly one button.
+ */
+async function dismissNotice(page) {
+  const dlg = page.locator('[role="alertdialog"]');
+  if ((await dlg.count()) !== 1 || !(await dlg.isVisible())) return;
+  const btn = dlg.locator('button, [role="button"]');
+  if ((await btn.count()) === 1) await btn.click({ timeout: 3000 }).catch(() => {});
+}
+
 async function discardEvent(context) {
   const pages = zeroPagesOn(context, "calendar.google.com", /eventedit|render/);
   if (pages.length === 0) return { pass: true, code: "no_editor_open" };
   for (const page of pages) {
-    await page.getByRole("button", { name: /^close$/i }).first().click({ timeout: 5000 });
+    // Background tabs are throttled and never become "stable" for a click: front the tab (test browser only).
+    await page.bringToFront();
+    // Verified on the Mac (2026-12-06): the editor's own close is button#xCancelBu; other "Close" controls are hidden.
+    await dismissNotice(page);
+    await page.locator("#xCancelBu").click({ timeout: 5000 });
     const discard = page.getByRole("button", { name: /^discard$/i });
+    await discard.first().waitFor({ timeout: 3000 }).catch(() => {});
     if (await discard.count()) await discard.first().click({ timeout: 5000 });
+    await page.waitForURL((u) => !/eventedit/.test(u.pathname), { timeout: 5000 }).catch(() => {});
   }
   return { pass: zeroPagesOn(context, "calendar.google.com", /eventedit/).length === 0, code: "editor_closed" };
 }
@@ -57,8 +73,31 @@ async function trashDoc(context) {
   const pages = zeroPagesOn(context, "docs.google.com", DOC_EDIT);
   if (pages.length === 0) return { pass: true, code: "no_doc_open" };
   for (const page of pages) {
-    await page.getByRole("menuitem", { name: /^file$/i }).click({ timeout: 5000 });
-    await page.getByRole("menuitem", { name: /move to trash/i }).click({ timeout: 5000 });
+    await page.bringToFront();
+    // Verified on the Mac (2026-12-06): File is div#docs-file-menu (role menuitem).
+    await dismissNotice(page);
+    // Docs menus open on hover + mousedown; a plain click() leaves the menu shut (Mac, 2026-12-06). A trashed doc
+    // stays on /edit, and its "Move to trash" item turns aria-disabled: that is the proof; then the tab is closed.
+    const openFile = async () => {
+      await page.locator("#docs-file-menu").hover({ timeout: 5000 });
+      await page.mouse.down();
+      await page.mouse.up();
+    };
+    // CSS, not getByRole: the item must resolve even while its menu is shut (to read aria-disabled).
+    const item = page.locator('[role="menuitem"]', { hasText: /^\s*Move to trash/i }).first();
+    await page.keyboard.press("Escape");
+    await openFile();
+    if ((await item.getAttribute("aria-disabled", { timeout: 5000 })) !== "true") {
+      await item.hover({ timeout: 5000 });
+      await page.mouse.down();
+      await page.mouse.up();
+      await page.waitForTimeout(2000);
+      await openFile();
+    }
+    const trashed = (await item.getAttribute("aria-disabled", { timeout: 5000 })) === "true";
+    await page.keyboard.press("Escape");
+    if (!trashed) return { pass: false, code: "not_trashed" };
+    await page.close();
   }
   return { pass: zeroPagesOn(context, "docs.google.com", DOC_EDIT).length === 0, code: "doc_trashed" };
 }
