@@ -47,8 +47,8 @@ impl ChromeFront for ChromeOpener {
             return Err(FrontError::NotInstalled);
         }
         if let Some(path) = &self.browser.path {
-            // Chrome for Testing already running: front it by bundle ID, don't relaunch the wrapper.
-            if self.browser.bundle_id == CFT_BUNDLE_ID && OpenLauncher::is_running(CFT_BUNDLE_ID) {
+            // Test browser (wrapper or CfT) already running: front CfT by its constant bundle ID, never relaunch.
+            if OpenLauncher::is_running(CFT_BUNDLE_ID) {
                 return OpenLauncher.open_bundle(CFT_BUNDLE_ID).map_err(|_| FrontError::Failed);
             }
             return OpenLauncher.open(path).map_err(|_| FrontError::Failed);
