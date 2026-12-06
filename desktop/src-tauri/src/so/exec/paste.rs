@@ -73,13 +73,15 @@ impl Paster for MacPaster {
             if board.change_count() != ours {
                 return Err(PasteError::Clipboard); // someone else wrote: no Cmd+V, no restore
             }
-            if self.keys.cmd_v().is_err() {
-                give_back();
-                return Err(PasteError::Keys);
-            }
+            // A failed Cmd+V may still have reached Chrome (e.g. the key-up failed), so wait the settle either way
+            // before the old clipboard is put back.
+            let sent = self.keys.cmd_v();
             (self.sleep)(PASTE_SETTLE);
             give_back();
-            Ok(())
+            match sent {
+                Ok(()) => Ok(()),
+                Err(()) => Err(PasteError::Keys),
+            }
         })
     }
 

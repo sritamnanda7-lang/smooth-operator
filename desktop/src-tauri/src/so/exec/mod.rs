@@ -219,8 +219,7 @@ fn paste_text(e: PasteError) -> &'static str {
         PasteError::NotFront => "The new Doc wasn't in front: nothing pasted",
         PasteError::ClipboardTooBig => "Your clipboard is too big to save safely: nothing pasted",
         PasteError::Clipboard => "Clipboard changed: nothing pasted",
-        // Interim (7a): the real paster arrives in increment 4, which brings back the Accessibility hint.
-        PasteError::Keys => "Not available yet",
+        PasteError::Keys => "Couldn't press Cmd+V: check Accessibility in System Settings, then try again",
         PasteError::Stopped => STOPPED_TEXT,
     }
 }

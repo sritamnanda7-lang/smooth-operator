@@ -448,7 +448,7 @@ impl Desk {
     }
 }
 
-const REVIEW_MAX_CHARS: usize = 16_000;
+const REVIEW_MAX_CHARS: usize = crate::so::brain::draft::MAX_DRAFT_CHARS;
 
 fn key_name(h: HotkeyChoice) -> &'static str {
     match h {

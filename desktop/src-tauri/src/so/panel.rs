@@ -54,7 +54,7 @@ pub struct PanelPayload {
 }
 
 /// The most characters of a review body that reach the panel.
-pub const MAX_REVIEW_CHARS: usize = 16_000;
+pub const MAX_REVIEW_CHARS: usize = crate::so::brain::draft::MAX_DRAFT_CHARS;
 
 /// What the panel shows while an approval waits. `body` is at most 16,000 characters. Text only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

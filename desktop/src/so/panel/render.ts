@@ -4,11 +4,10 @@
 // HTML, so a line like `<img onerror=...>` could run code.)
 // Wire format (from Rust): { v: 1, lines: [{ text: string, kind: "info" | "listening" | "warn" }],
 // review?: { title: string, body: string, keys: string } }. A review (an approval waiting) adds a title,
-// the full draft in a scrollable box and a key hint, all as plain text.
+// the full draft (Rust caps it at 16,000 characters; no second cap here, so the review shows what is pasted) in a scrollable box and a key hint, all as plain text.
 
 const MAX_LINES = 6;
 const MAX_CHARS = 200;
-const MAX_REVIEW_BODY = 16000;
 const MAX_REVIEW_LINE = 300;
 
 /** Fixed map: payload kind -> CSS class. Nothing else may ever become a class name. */
@@ -50,7 +49,7 @@ function reviewEls(doc: Document, review: unknown): HTMLElement[] {
   }
   return [
     textDiv(doc, "so-review-title", title.slice(0, MAX_REVIEW_LINE)),
-    textDiv(doc, "so-review-body", body.slice(0, MAX_REVIEW_BODY)),
+    textDiv(doc, "so-review-body", body),
     textDiv(doc, "so-review-keys", keys.slice(0, MAX_REVIEW_LINE)),
   ];
 }

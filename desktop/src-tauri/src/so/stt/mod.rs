@@ -111,6 +111,8 @@ pub fn setup(app: &AppHandle) {
     // One real Brain: the plan router and the Docs writer share its providers, limits and key store.
     let real_brain = app_brain(app);
     let writer: Arc<dyn Writer> = Arc::new(BrainWriter::new(real_brain.clone()));
+    #[cfg(debug_assertions)]
+    let writer = fake_writer().unwrap_or(writer);
     let brain: Arc<dyn SlowRouter> = real_brain;
     #[cfg(debug_assertions)]
     let brain = fake_brain().unwrap_or(brain);
@@ -167,6 +169,13 @@ fn app_brain(app: &AppHandle) -> Arc<Brain> {
 fn fake_brain() -> Option<Arc<dyn SlowRouter>> {
     use crate::so::brain::fake;
     std::env::var(fake::ENV_FLAG).is_ok_and(|v| v == "1").then(fake::front)
+}
+
+/// Debug builds only: with `SO_BRAIN_FAKE=1` the Docs draft is a fixed fake text (no network, no key).
+#[cfg(debug_assertions)]
+fn fake_writer() -> Option<Arc<dyn Writer>> {
+    use crate::so::brain::fake;
+    std::env::var(fake::ENV_FLAG).is_ok_and(|v| v == "1").then(|| Arc::new(fake::FakeWriter::new()) as Arc<dyn Writer>)
 }
 
 /// The browser the app drives. Debug builds on a Mac only: `SO_TEST_BROWSER=<abs path to .app>` (read

@@ -19,7 +19,7 @@ use crate::so::rules::real::{EnigoMediaKeys, OpenLauncher, SystemCatalog};
 use crate::so::safety::activity::{Activity, Ev};
 use crate::so::safety::approval::{Desk, SwallowSet, APPROVAL};
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeZone, Utc};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 use objc2_app_kit::NSWorkspace;
@@ -105,8 +105,8 @@ impl WallClock for LocalWall {
 
 /// Cmd+V through Handy's `input::send_paste_ctrl_v` and the shared `EnigoState`. Enigo (the keyboard-event
 /// library) must run on the app's main thread on macOS, so the keys are sent there and we wait for the result
-/// (the same pattern as `EnigoMediaKeys`). A request that timed out is cancelled, so Cmd+V never fires after
-/// the panel already said the paste failed.
+/// (the same pattern as `EnigoMediaKeys`). A request that timed out before it started is cancelled; one that
+/// already started is waited for, so Cmd+V never fires after the panel said the paste failed.
 pub struct EnigoPaste {
     app: AppHandle,
 }
@@ -114,6 +114,9 @@ pub struct EnigoPaste {
 /// Handy's own modifier hold for the paste chord.
 const PASTE_HOLD_MS: u64 = 100;
 const PASTE_KEYS_WAIT: Duration = Duration::from_secs(2);
+const KEYS_PENDING: u8 = 0;
+const KEYS_STARTED: u8 = 1;
+const KEYS_CANCELLED: u8 = 2;
 
 impl KeyPoster for EnigoPaste {
     fn cmd_v(&self) -> Result<(), ()> {
@@ -122,16 +125,18 @@ impl KeyPoster for EnigoPaste {
         }
         let (tx, rx) = mpsc::sync_channel(1);
         let app = self.app.clone();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let flag = cancelled.clone();
+        // One shared state, moved only by compare_exchange: Pending -> Started (the main thread, before it
+        // touches the keys) or Pending -> Cancelled (us, on timeout). Exactly one of them wins.
+        let state = Arc::new(AtomicU8::new(KEYS_PENDING));
+        let theirs = state.clone();
         self.app
             .run_on_main_thread(move || {
                 let result = (|| {
-                    if flag.load(Ordering::SeqCst) {
+                    if theirs.compare_exchange(KEYS_PENDING, KEYS_STARTED, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                         return Err(());
                     }
-                    let state = app.try_state::<EnigoState>().ok_or(())?;
-                    let mut enigo = state.0.lock().map_err(|_| ())?;
+                    let enigo_state = app.try_state::<EnigoState>().ok_or(())?;
+                    let mut enigo = enigo_state.0.lock().map_err(|_| ())?;
                     crate::input::send_paste_ctrl_v(&mut enigo, PASTE_HOLD_MS).map_err(|_| ())
                 })();
                 let _ = tx.send(result);
@@ -141,8 +146,12 @@ impl KeyPoster for EnigoPaste {
         match rx.recv_timeout(PASTE_KEYS_WAIT) {
             Ok(result) => result,
             Err(_) => {
-                cancelled.store(true, Ordering::SeqCst);
-                Err(())
+                if state.compare_exchange(KEYS_PENDING, KEYS_CANCELLED, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    Err(()) // the keys never started and now never will
+                } else {
+                    // The chord already started: its result is the truth (a V may have reached Chrome).
+                    rx.recv().unwrap_or(Err(()))
+                }
             }
         }
     }
