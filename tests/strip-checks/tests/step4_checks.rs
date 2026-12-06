@@ -611,7 +611,9 @@ fn d6_step_3_and_earlier_test_files_are_unchanged_since_the_step_3_tag() {
         // 7a (s11 precedent, plan "s6 check edits"): hotkey_tests.rs Enter/Esc "never dirty" became chord cases.
         "desktop/src-tauri/src/so/tests/hotkey_tests.rs",
         // 7a plan (h): "stop" is now the Stop fast command, not a pass-through.
-        "desktop/src-tauri/src/so/tests/rules_tests.rs"];
+        "desktop/src-tauri/src/so/tests/rules_tests.rs",
+        // 2026-12-06: t16_after_heard ran in a child process to fix a test-side race on the shared panel static (flaky on CI).
+        "desktop/src-tauri/src/so/tests/stt_tests.rs"];
     let bad: Vec<&String> = changed.iter().filter(|f| !allowed.contains(&f.as_str())).collect();
     assert!(bad.is_empty(), "earlier-step tests were edited or deleted: {bad:?}");
 }
