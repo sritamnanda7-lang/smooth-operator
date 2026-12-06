@@ -12,8 +12,8 @@ set -euo pipefail
 
 # ---- PIN THESE TWO BEFORE THE FIRST BUILD (founder-approved pins, plan Q3). The script refuses to run with
 # ---- the placeholders. Version list: https://googlechromelabs.github.io/chrome-for-testing/
-CFT_VERSION="PIN_ME_CFT_VERSION"      # e.g. a full x.y.z.w stable version
-CFT_SHA256="PIN_ME_SHA256_OF_chrome-mac-arm64.zip"   # shasum -a 256 of the zip, 64 hex chars
+CFT_VERSION="158.0.8127.107"      # e.g. a full x.y.z.w stable version
+CFT_SHA256="e4d6b2ed13ff288fc7500bb6e7398a20c173e74457f8514c0fb930811952f300"   # shasum -a 256 of the zip, 64 hex chars
 # ----------------------------------------------------------------------------------------------------------
 
 RIG=${SO_RIG_DIR:-$HOME/so-rig}
