@@ -407,13 +407,19 @@ enum Op {
 #[derive(Default)]
 struct FakePanel {
     ops: Mutex<Vec<Op>>,
+    review: std::sync::atomic::AtomicBool,
 }
 impl PanelOut for FakePanel {
     fn show(&self, p: PanelPayload) {
+        self.review.store(p.review.is_some(), std::sync::atomic::Ordering::SeqCst);
         self.ops.lock().unwrap().push(Op::Show(p));
     }
     fn hide(&self) {
+        self.review.store(false, std::sync::atomic::Ordering::SeqCst);
         self.ops.lock().unwrap().push(Op::Hide);
+    }
+    fn review_shown(&self) -> bool {
+        self.review.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 impl FakePanel {

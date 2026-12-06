@@ -69,13 +69,19 @@ impl FakeSink {
 struct FakePanel {
     shows: Mutex<Vec<PanelPayload>>,
     hides: AtomicUsize,
+    review: std::sync::atomic::AtomicBool,
 }
 impl PanelOut for FakePanel {
     fn show(&self, p: PanelPayload) {
+        self.review.store(p.review.is_some(), Ordering::SeqCst);
         self.shows.lock().unwrap().push(p);
     }
     fn hide(&self) {
+        self.review.store(false, Ordering::SeqCst);
         self.hides.fetch_add(1, Ordering::SeqCst);
+    }
+    fn review_shown(&self) -> bool {
+        self.review.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 

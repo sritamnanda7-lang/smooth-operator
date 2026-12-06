@@ -775,6 +775,9 @@ impl ControlsUi for FakeUi {
     fn hide_after(&self, owner: u64, secs: u64) {
         self.evs.lock().unwrap().push(UiEv::Hide(owner, secs));
     }
+    fn review_on_screen(&self) -> bool {
+        true
+    }
 }
 
 /// One scripted answer of `resume_plan`.

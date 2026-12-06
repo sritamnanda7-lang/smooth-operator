@@ -85,17 +85,23 @@ struct Panel {
     shown: Mutex<Vec<(String, Kind)>>,
     hides: Mutex<usize>,
     sticky: std::sync::atomic::AtomicBool,
+    review: std::sync::atomic::AtomicBool,
     /// Order of writes: "show:<text>" / "hide".
     order: Mutex<Vec<String>>,
 }
 impl PanelOut for Panel {
     fn show(&self, p: PanelPayload) {
+        self.review.store(p.review.is_some(), std::sync::atomic::Ordering::SeqCst);
         self.shown.lock().unwrap().push((p.lines[0].text.clone(), p.lines[0].kind));
         self.order.lock().unwrap().push(format!("show:{}", p.lines[0].text));
     }
     fn hide(&self) {
+        self.review.store(false, std::sync::atomic::Ordering::SeqCst);
         *self.hides.lock().unwrap() += 1;
         self.order.lock().unwrap().push("hide".into());
+    }
+    fn review_shown(&self) -> bool {
+        self.review.load(std::sync::atomic::Ordering::SeqCst)
     }
     fn set_sticky(&self, on: bool) {
         self.sticky.store(on, std::sync::atomic::Ordering::SeqCst);

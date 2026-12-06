@@ -20,7 +20,7 @@ use crate::so::hotkey::watcher::TalkSink;
 use crate::so::panel::{next_owner, Kind, Line, PanelOut, PanelPayload, ReviewView, TaggedPanel};
 use crate::so::rules::{PlanRunner, Route, SlowRouter, TranscriptRouter, THINKING_TEXT};
 use crate::so::safety::approval::{ChordKey, Decision, Desk, Parked, Why};
-use crate::so::safety::ui::{reshow_on_hide, Later, PanelUi};
+use crate::so::safety::ui::{reshow_on_hide, KeyCheckedUi, Later, PanelUi};
 use crate::so::safety::{Controls, DeskControls};
 use crate::so::settings::HotkeyChoice;
 use crate::so::stt::sink::SpeechSink;
@@ -46,6 +46,9 @@ impl PanelOut for StickyPanel {
     }
     fn hide(&self) {
         self.inner.hide();
+    }
+    fn review_shown(&self) -> bool {
+        self.inner.review_shown()
     }
     fn set_sticky(&self, on: bool) {
         self.sticky.store(on, Ordering::SeqCst);
@@ -340,6 +343,39 @@ fn b1c_a_watcher_warning_over_a_visible_review_makes_enter_not_visible() {
     assert!(r.runner.calls().is_empty(), "nothing ran");
     assert!(r.desk.parked().is_some());
     assert!(!r.desk.review_up(), "the re-show was dropped (sticky): the desk is not told it is up");
+}
+
+// =============================== round 5: B1r raw panel writes ===============================
+#[test]
+fn b1r_a_raw_warning_then_a_watcher_restart_leaves_enter_not_visible_and_the_review_comes_back() {
+    let r = R::new();
+    r.review_up();
+    // the watcher: sticky, its own write straight to PanelOut (bypassing TaggedPanel), then a restart unsticks
+    r.raw.set_sticky(true);
+    r.raw.show(PanelPayload::new(vec![Line::new("Key watcher stopped", Kind::Warn)]));
+    r.raw.set_sticky(false);
+    // > 700 ms after the original show: the warning, not the review, is on screen
+    r.enter_must_not_approve("a raw warning, then the watcher restarted");
+}
+#[test]
+fn b1r_a_raw_start_failed_warning_over_a_visible_review_does_not_let_enter_approve() {
+    let r = R::new();
+    r.review_up();
+    // as hotkey/mod.rs does: a Warn written straight to the panel, not sticky
+    r.raw.show(PanelPayload::new(vec![Line::new("Hotkey could not start", Kind::Warn)]));
+    r.enter_must_not_approve("a raw start-failed warning");
+}
+
+// =============================== round 5: S1 KeyCheckedUi forwarding ===============================
+#[test]
+fn s1_key_checked_ui_over_a_panel_ui_whose_review_was_covered_says_the_review_is_not_on_screen() {
+    let r = R::new();
+    let wrapped = KeyCheckedUi { inner: r.ui.clone(), incomplete: Arc::new(|| false) };
+    assert!(!crate::so::safety::ControlsUi::review_on_screen(&wrapped), "nothing shown yet");
+    r.review_up();
+    assert!(crate::so::safety::ControlsUi::review_on_screen(&wrapped), "the review is on screen");
+    crate::so::safety::ControlsUi::show_lines(&*r.ui, next_owner(), vec![Line::new("a note", Kind::Info)]);
+    assert!(!crate::so::safety::ControlsUi::review_on_screen(&wrapped), "a newer note covers it: the wrapper must forward false");
 }
 
 // =============================== B1 (d): the Listening cue ===============================
