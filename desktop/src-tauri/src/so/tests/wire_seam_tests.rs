@@ -3,9 +3,7 @@
 //! through the platform-neutral builders it will call. Plan: draft/step-7a-plan.md (d), (f), (l), (p), A9, Q7, Q9, T2;
 //! review draft/step-7a-review-inc3.md S5 and -inc4.md N7.
 //!
-//! THIS MODULE IS GATED OFF in `tests/mod.rs` (`#[cfg(any())]`) until the builder has added the seams below, because
-//! it names functions that do not exist yet and would stop the whole test crate from compiling. The tester removes
-//! the gate once the stubs are in; the builder never edits tests. Seams (exact signatures, see the tester report):
+//! These seams exist now (added in increment 6) and the module is on in `tests/mod.rs`. Signatures, for reference:
 //!
 //! ```text
 //! so/safety/wire.rs   pub struct Parts { browser, chrome, media, apps, launcher, wall, clock, sleep, writer, paster, front }   // Effects minus log + desk
@@ -36,6 +34,8 @@ use crate::so::settings::HotkeyChoice;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+type Timers = Arc<Mutex<Vec<(Duration, Box<dyn FnOnce() + Send>)>>>;
 
 // ---------- the parts, fakes only ----------
 struct W {
@@ -252,18 +252,17 @@ fn t2_the_clear_id_clears_and_says_so_every_other_id_is_ignored() {
 // ---------- Q7 / Q9: owners on the one tagged panel ----------
 struct P {
     out: Arc<FakePanel>,
-    tagged: Arc<TaggedPanel>,
     ui: Arc<PanelUi>,
     ctl: Arc<DeskControls>,
     desk: Arc<Desk>,
     busy: Arc<AtomicBool>,
     clock: Arc<crate::so::tests::rules_support::FakeClock>,
-    timers: Arc<Mutex<Vec<(Duration, Box<dyn FnOnce() + Send>)>>>,
+    timers: Timers,
 }
 fn p() -> P {
     let out = Arc::new(FakePanel::default());
     let tagged = Arc::new(TaggedPanel::new(out.clone()));
-    let timers: Arc<Mutex<Vec<(Duration, Box<dyn FnOnce() + Send>)>>> = Arc::new(Mutex::new(vec![]));
+    let timers: Timers = Arc::new(Mutex::new(vec![]));
     let t2 = timers.clone();
     let later: Later = Arc::new(move |d, f| t2.lock().unwrap().push((d, f)));
     let ui = PanelUi::new(tagged.clone(), later);
@@ -281,7 +280,7 @@ fn p() -> P {
         Arc::new(|| HotkeyChoice::Fn),
     );
     reshow_on_hide(&tagged, &ctl);
-    P { out, tagged, ui, ctl, desk, busy, clock, timers }
+    P { out, ui, ctl, desk, busy, clock, timers }
 }
 impl P {
     fn pending(&self) -> u64 {

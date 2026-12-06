@@ -72,3 +72,4 @@ mod safety_review_eval_tests;
 mod wire_pieces_tests;
 mod wire_seam_tests;
 mod wire_inc6b_tests;
+mod wire_r4_tests;

@@ -468,7 +468,10 @@ fn x1_the_only_core_file_changed_since_step_6_is_tray_rs() {
 fn x1_gate_9_core_list_is_the_fifteen_known_files_plus_tray_rs_and_under_1500_lines() {
     require_ref("so-strip-base");
     let o = Command::new("bash").args(["scripts/fork-size.sh", "--base", "so-strip-base"]).current_dir(root()).output().expect("run fork-size.sh");
-    let out = String::from_utf8_lossy(&o.stdout).to_string(); // exit 1 at 16/15 is the approved breach (FQ2): read the list, not the exit code
+    let out = String::from_utf8_lossy(&o.stdout).to_string(); // 15 + tray.rs: tray.rs is in fork-size.sh's APPROVED_BREACH list (7a FQ2), so the script now passes on its own
+    assert!(o.status.success(), "gate 9 must PASS on its own with the approved-breach list (no MAX_FILES slack)\n{out}");
+    assert!(out.contains("files modified: 15 + 1 approved (tray.rs, 7a FQ2)"), "the breach is printed, not hidden\n{out}");
+    assert!(out.contains("GATE 9: PASS"), "{out}");
     let mut files: Vec<String> = out.lines().filter(|l| l.contains(" +  ") && l.contains(" -  ")).filter_map(|l| l.split_whitespace().last().map(String::from)).collect();
     files.sort();
     let mut want: Vec<String> = [
@@ -525,4 +528,51 @@ fn x9_csp_capabilities_permissions_and_command_count_are_unchanged_since_step_6(
     walk(&p("desktop/src-tauri/src"), &mut files);
     let new_n: usize = files.iter().filter(|f| f.extension().is_some_and(|x| x == "rs")).map(|f| count(&fs::read_to_string(f).unwrap_or_default())).sum();
     assert_eq!(old_n, new_n, "a Tauri command was added or removed since {STEP6} (7a adds none)");
+}
+
+// ---- S3 (round 4): fork-size.sh has no MAX_FILES slack; only the listed approved breach is not counted ----
+#[test]
+fn x1c_fork_size_counts_fifteen_plus_the_listed_breach_and_fails_any_unlisted_extra_file() {
+    let script = read("scripts/fork-size.sh");
+    assert!(script.contains("MAX_FILES=15\n"), "MAX_FILES must be 15");
+    assert!(script.contains("APPROVED_BREACH=(\"desktop/src-tauri/src/tray.rs:7a-FQ2\")"), "the one approved breach is listed with its decision id");
+    let tmp = std::env::temp_dir().join(format!("fork-size-r4-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let w = |rel: &str, body: &str| {
+        let f = tmp.join(rel);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, body).unwrap();
+    };
+    let git = |args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(&tmp).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    let run = || {
+        let o = Command::new("bash").args(["scripts/fork-size.sh", "--base", "base"]).current_dir(&tmp).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string())
+    };
+    fs::create_dir_all(tmp.join("scripts")).unwrap();
+    fs::write(tmp.join("scripts/fork-size.sh"), script).unwrap();
+    fs::write(tmp.join("scripts/fork-size-exclude.txt"), "# none\n").unwrap();
+    let core: Vec<String> = (0..16).map(|i| format!("desktop/src-tauri/src/core{i}.rs")).collect();
+    for f in core.iter().chain([&TRAY.to_string()]) {
+        w(f, "a\n");
+    }
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    git(&["tag", "base"]);
+    // 15 core files + tray.rs: passes, and says so
+    for f in core.iter().take(15).chain([&TRAY.to_string()]) {
+        w(f, "a\nb\n");
+    }
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "15 + tray"]);
+    let (ok, out) = run();
+    assert!(ok && out.contains("files modified: 15 + 1 approved (tray.rs, 7a FQ2)") && out.contains("GATE 9: PASS"), "{out}");
+    // a 16th unlisted core file: fails
+    w(&core[15], "a\nb\n");
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "16th core file"]);
+    let (ok, out) = run();
+    let _ = fs::remove_dir_all(&tmp);
+    assert!(!ok && out.contains("GATE 9: FAIL"), "an unlisted 16th file must fail the gate: {out}");
 }

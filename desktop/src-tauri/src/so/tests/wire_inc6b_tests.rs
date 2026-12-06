@@ -7,7 +7,7 @@
 //!     new talk's lines show after the counter advanced; an older talk's writes are dropped; the newest talk's reply shows.
 use super::brain_support::{reply, FakeBrain};
 use super::exec_support::*;
-use super::rules_support::{settle, wait, FakeCatalog, FakeClock, FakeLauncher, FakeMedia, FakePanel, FakeRec, FakeRouter, FakeStopper, FakeTap, FakeTr, Log, Rig, SAMPLES};
+use super::rules_support::{settle, wait, FakeClock, FakePanel, FakeRec, FakeRouter, FakeStopper, FakeTap, FakeTr, Log, Rig, SAMPLES};
 use crate::so::brain::plan::Step;
 use crate::so::hotkey::session::Mode::PushToTalk;
 use crate::so::hotkey::session::TalkEvent::{Armed, Started, Stopped};
@@ -85,6 +85,9 @@ impl Chain {
     }
 }
 
+/// Round 4 (S2): this direct call has no `task_started` before it, so the pending approval counts as parked by
+/// the task that just ended (the controls' recorded id is None). A review that was already pending before the
+/// task is NOT shown at its end: see `wire_r4_tests` (sink level, ungated) and its gated `seam` module.
 #[test]
 fn a1_task_ended_with_a_pending_approval_and_no_task_shows_the_review_without_a_hide() {
     let c = chain(false);
@@ -236,7 +239,7 @@ fn b1_a_new_talks_listening_and_heard_lines_show_after_the_global_counter_advanc
     rig.sink.tagged_panel().show(next_owner(), review_payload());
     rig.ev(Armed);
     rig.ev(Started(PushToTalk));
-    rig.wait_line("Listening");
+    // Round 4 (B1 planner decision): no "Listening" cue while a review is on screen, so nothing to wait for here.
     rig.ev(Stopped(PushToTalk));
     rig.wait_line("Heard: play something loud");
     rig.wait_line("BRAIN-REPLY");
@@ -246,7 +249,8 @@ fn b1_a_new_talks_listening_and_heard_lines_show_after_the_global_counter_advanc
 fn b1_each_of_several_talks_in_a_row_shows_its_lines_while_reviews_keep_advancing_the_counter() {
     let (rig, _brain) = brain_sink("play something loud", 0);
     for round in 0..3 {
-        rig.sink.tagged_panel().show(next_owner(), review_payload());
+        // A note, not a review: the counter advances the same way, and a review would (round 4, B1) suppress "Listening".
+        rig.sink.tagged_panel().show(next_owner(), PanelPayload::new(vec![Line::new("a note", Kind::Info)]));
         let before = rig.panel.shows().len();
         rig.ev(Armed);
         rig.ev(Started(PushToTalk));
