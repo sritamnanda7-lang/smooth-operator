@@ -39,10 +39,10 @@ describe("every rig shell script", () => {
 
 describe("browser.sh (R1)", () => {
   const c = code("browser.sh");
-  it("has clearly marked pin placeholders and refuses to build with them", () => {
+  it("pins Chrome for Testing to an exact version + SHA-256 and refuses placeholders", () => {
     expect(read("browser.sh")).toMatch(/PIN THESE TWO/);
-    expect(c).toMatch(/CFT_VERSION="PIN_ME/);
-    expect(c).toMatch(/CFT_SHA256="PIN_ME/);
+    expect(c).toMatch(/CFT_VERSION="\d+\.\d+\.\d+\.\d+"/);
+    expect(c).toMatch(/CFT_SHA256="[0-9a-f]{64}"/);
     expect(c).toMatch(/PIN_ME\*\|""\) echo [^\n]*exit 2/);
   });
   it("verifies the download with SHA-256 and deletes the zip on mismatch", () => {
