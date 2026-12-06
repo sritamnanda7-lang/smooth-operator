@@ -196,6 +196,7 @@ const SKIPPED_TEXT: &str = "Skipped";
 const LOGIN_TEXT: &str = "Google needs you in Chrome (sign-in or consent): finish it, then try again";
 const NO_ACCESS_TEXT: &str =
     "Allow the Smooth Operator extension on YouTube and Google sites: chrome://extensions → Details → Site access";
+pub(crate) const TOO_MANY_GUESTS_TEXT: &str = "Too many guests: 10 at most";
 const FAILED_TEXT: &str = "That step failed: try again";
 
 fn draft_text(e: DraftError) -> &'static str {
@@ -218,7 +219,8 @@ fn paste_text(e: PasteError) -> &'static str {
         PasteError::NotFront => "The new Doc wasn't in front: nothing pasted",
         PasteError::ClipboardTooBig => "Your clipboard is too big to save safely: nothing pasted",
         PasteError::Clipboard => "Clipboard changed: nothing pasted",
-        PasteError::Keys => "Couldn't press paste: check Accessibility in System Settings",
+        // Interim (7a): the real paster arrives in increment 4, which brings back the Accessibility hint.
+        PasteError::Keys => "Not available yet",
         PasteError::Stopped => STOPPED_TEXT,
     }
 }

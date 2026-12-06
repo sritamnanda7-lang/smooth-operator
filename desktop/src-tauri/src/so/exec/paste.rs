@@ -2,8 +2,6 @@
 //! Step 7a: paste text into the front Chrome tab and give the user's clipboard back. Snapshot, write,
 //! `ready()`, re-check, Cmd+V, settle, restore. 7a stub: `MacPaster` fails closed until increment 4.
 
-#![allow(dead_code)] // 7a stub: wired in later increments; remove when implemented
-
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,3 +48,16 @@ impl Paster for MacPaster {
         Err(PasteError::Keys)
     }
 }
+
+// 7a stub: wired in increment 4. Naming the items here keeps them compiled without a dead-code allow
+// (same reference trick as so/mod.rs). Remove with the stub.
+const _: () = {
+    let _ = [PasteError::ClipboardTooBig, PasteError::Clipboard, PasteError::Keys];
+    let _: Option<&dyn KeyPoster> = None;
+    let _ = PASTE_SETTLE;
+    let _ = MAX_CLIP_BYTES;
+    let _ = |p: &MacPaster| {
+        let _ = (&p.board, &p.keys, &p.sleep);
+    };
+    let _ = <dyn KeyPoster>::cmd_v;
+};

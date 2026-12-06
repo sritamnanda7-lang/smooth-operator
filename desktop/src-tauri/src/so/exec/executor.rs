@@ -3,11 +3,11 @@
 //! Risk is recomputed here with `op_risk`; the step's own risk field is never read. No logging here
 //! except through `metrics.rs` (integers only).
 
-use super::ops::{cal_frozen, command_for, now_utc, WallClock};
+use super::ops::{cal_frozen, MAX_GUESTS, command_for, now_utc, WallClock};
 use super::paste::{FrontApp, PasteError, Paster};
 use super::{
     metrics, result_text, ExecConfig, Res, StepResult, BUSY_TEXT, CAL_SLOW_TEXT, CAL_STOPPED_INVITED_TEXT, CAL_STOPPED_TEXT, CONNECTING_TEXT, DOC_MAYBE_LEFT_TEXT, RESULT_SECS,
-    RUNS_NOW, STOPPED_TEXT,
+    RUNS_NOW, STOPPED_TEXT, TOO_MANY_GUESTS_TEXT,
 };
 use crate::so::brain::draft::{Writer, DEFAULT_WORDS, MAX_DRAFT_CHARS};
 use crate::so::brain::plan::{action_code, op_risk, ops_of, step_line, Action, MediaArg, OpKind, Step, MAX_STEPS};
@@ -390,7 +390,11 @@ impl Executor {
         if op == OpKind::CalendarSave {
             match self.freeze(a) {
                 Ok(f) => carry.cal = Some(f),
-                Err(r) => return fail(r),
+                Err(r) => {
+                    let (sr, text, id) = fail(r);
+                    let many = matches!(a, Action::CalendarNewEvent { guests, .. } if guests.len() > MAX_GUESTS);
+                    return if many && r == Res::Failed { (sr, TOO_MANY_GUESTS_TEXT.to_string(), id) } else { (sr, text, id) };
+                }
             }
         }
         if matches!(op, OpKind::DocsOpen | OpKind::DocsPaste) && carry.draft.is_none() {

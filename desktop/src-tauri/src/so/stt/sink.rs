@@ -190,7 +190,7 @@ impl Delivery {
         if let (Some(controls), Some(FastCommand::Stop)) = (self.controls.get(), match_command(text)) {
             let ms = self.clock.now().saturating_duration_since(stopped_at).as_millis() as u64;
             rules_metrics::fast_rule(8, ms);
-            let stopped = controls.stop();
+            let stopped = controls.stop_quiet();
             lines.push(Line::new(if stopped { STOPPED_TEXT } else { NOTHING_TO_STOP_TEXT }, Kind::Info));
             self.panel.show(talk, PanelPayload::new(lines));
             schedule_hide(&self.panel, talk);

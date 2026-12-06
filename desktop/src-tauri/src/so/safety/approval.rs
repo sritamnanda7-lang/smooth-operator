@@ -332,6 +332,7 @@ impl Desk {
         }
         let Some(pending) = st.pending.take() else { return ignored(Why::NonePending) };
         st.visible = None;
+        Self::nudge(st); // the expiry thread ends now: nothing is pending
         st.last_decided = Some(began);
         self.swallow.empty();
         let parked = pending.parked;

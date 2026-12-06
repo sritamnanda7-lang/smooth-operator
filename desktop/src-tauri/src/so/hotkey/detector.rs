@@ -221,7 +221,7 @@ impl Detector {
                 } else if ev.is_key_down && ev.key == Some(Key::Escape) && ev.modifiers.is_empty() {
                     // Plain Esc (no modifier at all): a new press (not a repeat) is paired by the engine into a stop.
                     if !esc_repeat {
-                            out.push(DetOut::PlainEsc);
+                        out.push(DetOut::PlainEsc);
                     }
                 } else if self.is_other_down(ev) && self.last_tap.is_some() {
                     // Something else was pressed between the two taps: no double-tap.

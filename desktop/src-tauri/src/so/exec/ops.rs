@@ -72,7 +72,7 @@ pub fn cal_url(title: &str, date: &str, time: &str, minutes: Option<u16>, wall: 
 }
 
 /// Most guests an event may carry (the extension refuses more).
-const MAX_GUESTS: usize = 10;
+pub(crate) const MAX_GUESTS: usize = 10;
 
 /// The Calendar values computed once at park time (or at run when there are no guests): the editor URL
 /// (`add=` = guests joined by commas, only when there are guests), UTC start and end, and the `when` text the

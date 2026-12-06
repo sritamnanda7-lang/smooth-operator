@@ -52,7 +52,6 @@ pub const CLAUDE_API_VERSION: &str = "2026-10-21";
 pub struct BrainRequest {
     pub system: &'static str,
     pub user: String,
-    #[allow(dead_code)] // 7a stub: used when wired
     pub format: ReplyFormat,
 }
 
@@ -61,7 +60,6 @@ pub struct BrainRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyFormat {
     Plan,
-    #[allow(dead_code)] // 7a stub: used when wired
     Text { max_tokens: u32, total: Duration },
 }
 
@@ -90,4 +88,7 @@ pub trait Provider: Send + Sync {
 // `models` is the documented model list (a later step offers a picker); nothing reads it yet.
 const _: () = {
     let _ = PROVIDERS[0].models;
+    // 7a stub: the draft writer (increment 4) builds `Text` requests and reads `format`.
+    let _ = ReplyFormat::Text { max_tokens: 0, total: Duration::ZERO };
+    let _ = |r: &BrainRequest| r.format;
 };

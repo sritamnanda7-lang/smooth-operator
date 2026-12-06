@@ -19,7 +19,12 @@ use std::time::Instant;
 /// a `Granted` approval spawns the `so-resume` thread (`try_resume`; on `Err` or a failed spawn: `restore`).
 pub trait Controls: Send + Sync {
     fn chord(&self, k: ChordKey, press_began: Instant);
+    /// Esc x 2: stops what runs and drops any approval, and says "Stopped" itself when no running task will.
     fn stop(&self) -> bool;
+    /// The same stop without any panel text: the spoken "stop" shows its own line. Default = `stop`.
+    fn stop_quiet(&self) -> bool {
+        self.stop()
+    }
 }
 
 pub const FINISHING_TEXT: &str = "Finishing the last task first";
@@ -154,20 +159,26 @@ impl Controls for DeskControls {
                 }
             }
             Decision::Ignored(Why::Busy) => self.say(FINISHING_TEXT, Kind::Info, NOTE_SECS),
-            Decision::Ignored(Why::Expired) => self.say(EXPIRED_TEXT, Kind::Warn, NOTE_SECS),
+            // `Desk::chord` already told the user through `ExpiryHook`: say it once.
+            Decision::Ignored(Why::Expired) => {}
             Decision::Ignored(Why::RiskChanged) => self.say(DENIED_TEXT, Kind::Warn, NOTE_SECS),
             Decision::Ignored(Why::Held | Why::NonePending) => {}
         }
     }
 
     fn stop(&self) -> bool {
-        let review = self.desk.review_up();
-        let stopped = (self.stop_task)();
-        if stopped && review {
-            // The review is on screen and the task that would have shown "Stopped" is not running: say it.
+        let was_busy = (self.busy)();
+        let had_approval = self.desk.parked().is_some();
+        let stopped = self.stop_quiet();
+        if stopped && had_approval && !was_busy {
+            // Only an approval was dropped (shown or hidden): no running task will show "Stopped", so say it.
             self.say(STOPPED_TEXT, Kind::Info, NOTE_SECS);
         }
         stopped
+    }
+
+    fn stop_quiet(&self) -> bool {
+        (self.stop_task)()
     }
 }
 
@@ -176,4 +187,5 @@ const _: () = {
     let _ = DeskControls::new;
     let _ = DeskControls::show_pending;
     let _ = review_view;
+    let _ = Desk::review_up;
 };
