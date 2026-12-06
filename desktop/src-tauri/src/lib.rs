@@ -553,13 +553,15 @@ pub fn run(cli_args: CliArgs) {
             notices::NoticesChanged,
         ]);
 
-    #[cfg(debug_assertions)] // <- Only export on non-release builds
-    specta_builder
-        .export(
-            Typescript::default().bigint(BigIntExportBehavior::Number),
-            "../src/bindings.ts",
-        )
-        .expect("Failed to export typescript bindings");
+    // Only on non-release builds. Absolute path: a double-clicked app starts in "/" (read-only), and a relative path
+    // would write wherever it was launched from. A failed export must not stop the app.
+    #[cfg(debug_assertions)]
+    if let Err(e) = specta_builder.export(
+        Typescript::default().bigint(BigIntExportBehavior::Number),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts"),
+    ) {
+        log::warn!("typescript bindings not exported: {e}");
+    }
 
     let invoke_handler = specta_builder.invoke_handler();
 
