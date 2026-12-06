@@ -191,9 +191,6 @@ impl Delivery {
             let ms = self.clock.now().saturating_duration_since(stopped_at).as_millis() as u64;
             rules_metrics::fast_rule(8, ms);
             let stopped = controls.stop();
-            if let Some(log) = self.activity.get() {
-                log.record(Ev::Stopped, talk as u32, 0, 0, u8::from(stopped));
-            }
             lines.push(Line::new(if stopped { STOPPED_TEXT } else { NOTHING_TO_STOP_TEXT }, Kind::Info));
             self.panel.show(talk, PanelPayload::new(lines));
             schedule_hide(&self.panel, talk);

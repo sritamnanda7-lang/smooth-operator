@@ -131,7 +131,7 @@ fn op_code(op: OpKind) -> u8 {
 fn valid(op: OpKind, r: ResultCode) -> bool {
     use ResultCode::*;
     if op == OpKind::YoutubePlay {
-        r != EditorOpen
+        matches!(r, Playing | Ad | Paused | NoVideo | NeedsLogin | Consent | NoAccess | Timeout | BadCmd | Busy | Unsafe | Cancelled | Error)
     } else if op == OpKind::CalendarSave {
         matches!(r, Saved | NeedsLogin | NoAccess | Timeout | BadCmd | Busy | Unsafe | Cancelled | Error)
     } else {
@@ -283,7 +283,12 @@ impl Executor {
         // `gate(op_risk(..))` is the one place a risk becomes run / park / refuse. Parking needs the desk
         // (7a increment 3): until then a step that needs the user's OK is handed back as `Refused`.
         let res = match gate(op_risk(first, a)) {
-            Gate::Park | Gate::Refuse => Res::Refused,
+            Gate::Park => {
+                // Not "Blocked": the step is fine, it just cannot be approved yet.
+                extra = Some(format!("Not available yet: {}", step_line(a)));
+                Res::Refused
+            }
+            Gate::Refuse => Res::Refused,
             Gate::Run if !RUNS_NOW.contains(&first) => {
                 extra = Some(format!("Not available yet: {}", step_line(a)));
                 Res::NotYet

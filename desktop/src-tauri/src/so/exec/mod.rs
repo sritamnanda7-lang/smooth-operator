@@ -159,9 +159,9 @@ impl Res {
             Res::Draft(_) | Res::Paste(_) | Res::Skipped | Res::Awaiting => todo!("7a stub"),
         }
     }
-    /// True: Done, Ext(Playing | Ad | Paused | EditorOpen).
+    /// True: Done, Ext(Playing | Ad | Paused | EditorOpen | Saved), Awaiting.
     pub fn ok(&self) -> bool {
-        matches!(self, Res::Done | Res::Ext(ResultCode::Playing | ResultCode::Ad | ResultCode::Paused | ResultCode::EditorOpen))
+        matches!(self, Res::Done | Res::Ext(ResultCode::Playing | ResultCode::Ad | ResultCode::Paused | ResultCode::EditorOpen | ResultCode::Saved) | Res::Awaiting)
     }
 }
 

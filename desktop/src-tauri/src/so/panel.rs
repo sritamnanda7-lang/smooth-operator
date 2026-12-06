@@ -169,7 +169,7 @@ impl PanelSink {
 
 impl TalkSink for PanelSink {
     fn on_event(&self, event: TalkEvent) {
-        if matches!(event, TalkEvent::Armed | TalkEvent::Disarmed) {
+        if matches!(event, TalkEvent::Armed | TalkEvent::Disarmed | TalkEvent::Chord(..) | TalkEvent::StopRequest) {
             return; // never touches the panel or the hide timer
         }
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;

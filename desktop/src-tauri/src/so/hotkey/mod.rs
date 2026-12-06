@@ -58,7 +58,7 @@ impl Engine {
                 DetOut::Down => self.press_began = Some(now),
                 DetOut::PlainEsc => {
                     // The 2nd Esc of a quick pair stops; the pair is used up, so a 3rd Esc starts a new one.
-                    // (A held-down Esc may repeat as key-downs: harmless, a stop with nothing running does nothing.)
+                    // (The detector drops auto-repeat downs of a held Esc, so this is two real presses.)
                     match self.last_esc.take() {
                         Some(first) if now.saturating_duration_since(first) <= ESC_GAP => events.push(TalkEvent::StopRequest),
                         _ => self.last_esc = Some(now),
@@ -94,6 +94,10 @@ impl Engine {
     }
 
     pub fn feed(&mut self, ev: &KeyEvent, now: Instant) -> Vec<TalkEvent> {
+        // Esc x 2 must be two plain Esc presses in a row: any other key-down (or Esc with a modifier) breaks the pair.
+        if ev.is_key_down && ev.key.is_some() && !(ev.key == Some(Key::Escape) && ev.modifiers.is_empty()) {
+            self.last_esc = None;
+        }
         let outs = self.detector.feed(ev, now);
         self.run_outs(outs, now)
     }
@@ -305,11 +309,13 @@ pub struct BlockingKeys {
     set: BlockingHotkeys,
     /// (the hotkey's modifier, whether the set is filled), under one lock so fill and retarget cannot interleave.
     state: Mutex<(Modifiers, bool)>,
+    /// True if the last fill could not build one of the 3 hotkeys (the key would then reach the front app).
+    incomplete: AtomicBool,
 }
 
 impl BlockingKeys {
     fn new(target: HotkeyChoice) -> Self {
-        BlockingKeys { set: Arc::new(Mutex::new(std::collections::HashSet::new())), state: Mutex::new((target.modifier(), false)) }
+        BlockingKeys { set: Arc::new(Mutex::new(std::collections::HashSet::new())), state: Mutex::new((target.modifier(), false)), incomplete: AtomicBool::new(false) }
     }
 
     /// The set the listener reads.
@@ -325,13 +331,23 @@ impl BlockingKeys {
     fn apply(&self, st: &(Modifiers, bool)) {
         let mut set = self.set.lock().unwrap_or_else(|e| e.into_inner());
         set.clear();
+        let mut missing = false;
         if st.1 {
             for key in [Key::Return, Key::KeypadEnter, Key::Escape] {
-                if let Ok(h) = Hotkey::new(st.0, key) {
-                    set.insert(h);
+                match Hotkey::new(st.0, key) {
+                    Ok(h) => {
+                        set.insert(h);
+                    }
+                    Err(_) => missing = true,
                 }
             }
         }
+        self.incomplete.store(missing, Ordering::SeqCst);
+    }
+
+    /// True if the filled set is missing a key (building a hotkey failed). Never true for an empty set.
+    pub fn incomplete(&self) -> bool {
+        self.incomplete.load(Ordering::SeqCst)
     }
 
     /// The hotkey changed: a filled set is rebuilt for the new hotkey at once.
@@ -381,6 +397,7 @@ pub fn swallow_set() -> Arc<dyn SwallowSet> {
 const _: () = {
     let _ = swallow_set;
     let _ = BlockingKeys::entries;
+    let _ = BlockingKeys::incomplete;
 };
 
 /// Tell the running watcher about a new hotkey. False if it is not running (it will read the

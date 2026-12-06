@@ -47,10 +47,8 @@ pub enum ResultCode {
     Cancelled,
     Error,
     /// 7a: `cal_save` finished (the editor URL was left after Save).
-    #[allow(dead_code)] // 7a stub: used when wired
     Saved,
     /// 7a: `docs_check` found the new Doc is not the front tab.
-    #[allow(dead_code)] // 7a stub: used when wired
     NotFront,
 }
 
@@ -62,10 +60,8 @@ pub enum Command {
     /// Step 6 only: retired by 7a (replaced by `CalSave`).
     CalOpen { url: String },
     /// 7a: open the frozen editor URL, click Save (and Send when there are guests).
-    #[allow(dead_code)] // 7a stub: used when wired
     CalSave { url: String },
     /// 7a: read-only check that the new Doc is the front tab.
-    #[allow(dead_code)] // 7a stub: used when wired
     DocsCheck,
 }
 
@@ -80,7 +76,8 @@ pub fn cmd_json(id: u32, c: &Command) -> String {
         Command::YtPlay { url } => json!({"t":"cmd","v":v,"id":id,"op":"yt_play","url":url}),
         Command::DocsOpen => json!({"t":"cmd","v":v,"id":id,"op":"docs_open"}),
         Command::CalOpen { url } => json!({"t":"cmd","v":v,"id":id,"op":"cal_open","url":url}),
-        Command::CalSave { .. } | Command::DocsCheck => todo!("7a stub"),
+        Command::CalSave { url } => json!({"t":"cmd","v":v,"id":id,"op":"cal_save","url":url}),
+        Command::DocsCheck => json!({"t":"cmd","v":v,"id":id,"op":"docs_check"}),
     }
     .to_string()
 }
