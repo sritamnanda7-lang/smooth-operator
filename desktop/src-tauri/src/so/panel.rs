@@ -6,7 +6,7 @@ use super::hotkey::session::{Mode, TalkEvent};
 use super::hotkey::watcher::TalkSink;
 use super::settings::HotkeyChoice;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
@@ -218,6 +218,9 @@ pub struct TaggedPanel {
     newest: Mutex<u64>,
     /// Called after a hide that was applied (see `set_after_hide`). A `OnceLock` is a cell that is filled once.
     after_hide: OnceLock<Arc<dyn Fn() + Send + Sync>>,
+    /// The last write that landed was a review (and has not been hidden since). An `AtomicBool` is a flag any
+    /// thread may read without a lock. Written only while `newest` is held; read by `review_on_screen`.
+    review_up: AtomicBool,
 }
 
 impl TaggedPanel {
@@ -226,7 +229,15 @@ impl TaggedPanel {
             panel,
             newest: Mutex::new(0),
             after_hide: OnceLock::new(),
+            review_up: AtomicBool::new(false),
         }
+    }
+
+    /// Is a review the thing on screen right now? Set by a show that landed with a review, cleared by a show that
+    /// landed without one and by a hide that was applied; never true while the panel is sticky (a warning covers
+    /// everything). Writes that were dropped (stale or sticky) change nothing. Takes no lock, so any thread may ask.
+    pub fn review_on_screen(&self) -> bool {
+        self.review_up.load(Ordering::SeqCst) && !self.panel.sticky()
     }
 
     /// Sets what runs after a hide that was applied (not a stale one that was dropped), once `newest` is
@@ -241,6 +252,7 @@ impl TaggedPanel {
             return;
         }
         *newest = talk_id;
+        self.review_up.store(payload.review.is_some(), Ordering::SeqCst);
         self.panel.show(payload);
     }
 
@@ -251,6 +263,7 @@ impl TaggedPanel {
                 return;
             }
             *newest = talk_id;
+            self.review_up.store(false, Ordering::SeqCst);
             self.panel.hide();
             set_last(None);
         }

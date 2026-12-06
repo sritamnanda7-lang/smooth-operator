@@ -140,6 +140,8 @@ pub struct Desk {
     swallow: Arc<dyn SwallowSet>,
     log: Arc<dyn Activity>,
     busy: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// "Is a review on screen?" (the panel's flag). Unset = yes, so a desk without a panel behaves as before.
+    on_screen: OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,
     ui: OnceLock<Arc<dyn DeskUi>>,
     state: Mutex<State>,
     me: Weak<Desk>,
@@ -169,12 +171,17 @@ impl Desk {
         log: Arc<dyn Activity>,
         busy: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Arc<Self> {
-        Arc::new_cyclic(|me| Desk { cfg, clock, swallow, log, busy, ui: OnceLock::new(), state: Mutex::new(State::default()), me: me.clone() })
+        Arc::new_cyclic(|me| Desk { cfg, clock, swallow, log, busy, on_screen: OnceLock::new(), ui: OnceLock::new(), state: Mutex::new(State::default()), me: me.clone() })
     }
 
     /// Where the expiry thread says "hide the review". Set once.
     pub fn set_ui(&self, ui: Arc<dyn DeskUi>) {
         let _ = self.ui.set(ui);
+    }
+
+    /// Where the desk asks whether a review is really on screen (read before the lock, like `busy`). Set once.
+    pub fn set_on_screen(&self, f: Arc<dyn Fn() -> bool + Send + Sync>) {
+        let _ = self.on_screen.set(f);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -297,11 +304,12 @@ impl Desk {
     /// at least `arm_delay` after the review was shown, the executor must be free, and Enter re-checks the risk.
     pub fn chord(&self, k: ChordKey, press_began: Instant) -> Decision {
         let busy = (self.busy)(); // before the desk lock (plan (d))
+        let on_screen = self.on_screen.get().is_none_or(|f| f()); // also before the lock
         let now = self.clock.now();
         let mut rows = Vec::new();
         let (dec, expired) = {
             let mut st = self.lock();
-            self.decide(&mut st, k, press_began, now, busy, &mut rows)
+            self.decide(&mut st, k, press_began, now, busy, on_screen, &mut rows)
         };
         self.write(rows);
         if expired {
@@ -312,7 +320,8 @@ impl Desk {
         dec
     }
 
-    fn decide(&self, st: &mut State, k: ChordKey, began: Instant, now: Instant, busy: bool, rows: &mut Vec<Row>) -> (Decision, bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn decide(&self, st: &mut State, k: ChordKey, began: Instant, now: Instant, busy: bool, on_screen: bool, rows: &mut Vec<Row>) -> (Decision, bool) {
         let ignored = |w: Why| (Decision::Ignored(w), false);
         let Some(p) = st.pending.as_ref() else { return ignored(Why::NonePending) };
         if now >= p.expires {
@@ -320,7 +329,7 @@ impl Desk {
             return (Decision::Ignored(Why::Expired), true);
         }
         let id = p.id;
-        if st.visible != Some(id) {
+        if st.visible != Some(id) || !on_screen {
             return ignored(Why::NotVisible);
         }
         let armed = st.shown_at.is_some_and(|s| began >= s + self.cfg.arm_delay);

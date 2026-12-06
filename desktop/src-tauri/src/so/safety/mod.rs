@@ -30,6 +30,9 @@ pub trait Controls: Send + Sync {
     /// A task (or the rest of one after an approval) just ended on this thread: a pending approval's review
     /// goes on screen now. Default: nothing.
     fn task_ended(&self) {}
+    /// A task (or the rest of one after an approval) is about to run on this thread: the controls note which
+    /// approval is pending now, so `task_ended` can tell an older one from one this task parked. Default: nothing.
+    fn task_started(&self) {}
 }
 
 pub const FINISHING_TEXT: &str = "Finishing the last task first";
@@ -49,6 +52,10 @@ pub trait ControlsUi: Send + Sync {
     fn show_lines(&self, owner: u64, lines: Vec<Line>);
     /// Hide what `owner` showed after `secs`, unless something newer is on screen.
     fn hide_after(&self, owner: u64, secs: u64);
+    /// Is a review the thing on screen right now? Default true (a fake without a panel).
+    fn review_on_screen(&self) -> bool {
+        true
+    }
 }
 
 /// The real `Controls`: chords go to the `Desk`; an approval runs the rest of its task on the `so-resume`
@@ -62,6 +69,9 @@ pub struct DeskControls {
     busy: Arc<dyn Fn() -> bool + Send + Sync>,
     ui: Arc<dyn ControlsUi>,
     hotkey: Arc<dyn Fn() -> HotkeyChoice + Send + Sync>,
+    /// The approval that was pending when the running task started (`task_started`); `None` = none, or no task
+    /// has said so. `task_ended` takes it.
+    pending_at_start: Mutex<Option<approval::ApprovalId>>,
     me: Weak<DeskControls>,
 }
 
@@ -86,7 +96,10 @@ impl DeskControls {
         ui: Arc<dyn ControlsUi>,
         hotkey: Arc<dyn Fn() -> HotkeyChoice + Send + Sync>,
     ) -> Arc<Self> {
-        let c = Arc::new_cyclic(|me| DeskControls { desk, runner, stop_task, busy, ui, hotkey, me: me.clone() });
+        // The desk asks the panel whether the review is really on screen before it lets a press approve.
+        let on_screen = ui.clone();
+        desk.set_on_screen(Arc::new(move || on_screen.review_on_screen()));
+        let c = Arc::new_cyclic(|me| DeskControls { desk, runner, stop_task, busy, ui, hotkey, pending_at_start: Mutex::new(None), me: me.clone() });
         c.desk.set_ui(Arc::new(ExpiryHook(Arc::downgrade(&c))));
         c
     }
@@ -96,7 +109,12 @@ impl DeskControls {
     pub fn show_pending(&self) {
         if let Some((id, parked)) = self.desk.parked() {
             self.ui.show_review(next_owner(), review_view(&parked, (self.hotkey)()));
-            self.desk.shown(id);
+            // Only when the write landed: a sticky warning or a newer owner drops it, and then nothing is on screen.
+            if self.ui.review_on_screen() {
+                self.desk.shown(id);
+            } else {
+                self.desk.hidden();
+            }
         }
     }
 
@@ -132,6 +150,7 @@ impl DeskControls {
             let Some(g) = theirs.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
             let owner = next_owner();
             let show = |lines: Vec<Line>| me.ui.show_lines(owner, lines);
+            me.task_started();
             match me.runner.resume_plan(g, &show) {
                 Ok(hold) => {
                     // A second approval later in the chain: its review comes up (a newer owner, so the
@@ -200,9 +219,22 @@ impl Controls for DeskControls {
         (self.stop_task)()
     }
 
+    fn task_started(&self) {
+        let id = self.desk.parked().map(|(id, _)| id);
+        *self.pending_at_start.lock().unwrap_or_else(|e| e.into_inner()) = id;
+    }
+
+    /// The review goes on screen now only if this task parked it: an older pending approval comes back by itself
+    /// when the task's own text hides, and must not cover the result before that.
     fn task_ended(&self) {
-        if !(self.busy)() {
-            self.show_pending();
+        let before = self.pending_at_start.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if (self.busy)() {
+            return;
+        }
+        if let Some((now, _)) = self.desk.parked() {
+            if before != Some(now) {
+                self.show_pending();
+            }
         }
     }
 }

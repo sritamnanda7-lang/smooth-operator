@@ -225,18 +225,23 @@ impl Delivery {
             return;
         }
         if let (Some(runner), false) = (self.runner.as_ref(), steps.is_empty()) {
-            // The task runs on this talk thread; its lines go under "Heard", tagged with this talk.
+            // The task runs on this talk thread; its lines go under "Heard", under the fresh owner (like the reply
+            // below), so a review re-shown while the brain thought cannot make its progress or result drop.
+            if let Some(c) = self.controls.get() {
+                // Records which approval was pending before this task (S2). Never lets a panic reach the talk thread.
+                let _ = catch_unwind(AssertUnwindSafe(|| c.task_started()));
+            }
             let hold = runner.run_plan(&steps, &|lines: Vec<Line>| {
                 let mut all = vec![heard.clone()];
                 all.extend(lines);
-                self.panel.show(talk, PanelPayload::new(all));
+                self.panel.tagged.show(owner, PanelPayload::new(all));
             });
             if let Some(c) = self.controls.get() {
                 // A task that parked at an approval: its review goes up now (a newer owner, so the hide below
-                // for this talk is dropped). Never lets a panic reach the talk thread.
+                // for this owner is dropped). Never lets a panic reach the talk thread.
                 let _ = catch_unwind(AssertUnwindSafe(|| c.task_ended()));
             }
-            schedule_hide_after(&self.panel, talk, hold);
+            schedule_hide_owner(&self.panel.tagged, owner, hold);
             return;
         }
         let mut lines = vec![heard];
@@ -582,6 +587,8 @@ impl Worker {
         }
         let hotkey = (self.hotkey)();
         match panel::action_for(TalkEvent::Started(mode), hotkey) {
+            // A review on screen keeps the panel: the talk still runs, the cue is skipped (hold, then Enter approves).
+            PanelAction::Show(_) | PanelAction::ShowThenHide(..) if self.panel.review_on_screen() => {}
             PanelAction::Show(p) | PanelAction::ShowThenHide(p, _) => self.panel.show(talk, p),
             PanelAction::Hide => self.panel.hide(talk),
             PanelAction::Ignore => {}
@@ -673,18 +680,20 @@ fn schedule_hide(panel: &Arc<TalkPanel>, talk: u64) {
 /// Hides the panel for `talk` after `secs` (ignored if a newer talk owns the panel by then).
 fn schedule_hide_after(panel: &Arc<TalkPanel>, talk: u64, secs: u64) {
     let panel = panel.clone();
-    let _ = std::thread::Builder::new().name("so-panel-hide".into()).spawn(move || {
-        std::thread::sleep(Duration::from_secs(secs));
-        panel.hide(talk);
-    });
+    in_secs(secs, move || panel.hide(talk));
 }
 
 /// Hides the panel for `owner` after `secs` (ignored if something newer owns the panel by then).
 fn schedule_hide_owner(panel: &Arc<TaggedPanel>, owner: u64, secs: u64) {
     let panel = panel.clone();
+    in_secs(secs, move || panel.hide(owner));
+}
+
+/// Runs `job` on a short named thread after `secs` (alive only for the delay, so nothing idles).
+fn in_secs(secs: u64, job: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name("so-panel-hide".into()).spawn(move || {
         std::thread::sleep(Duration::from_secs(secs));
-        panel.hide(owner);
+        job();
     });
 }
 
@@ -719,6 +728,11 @@ impl TalkPanel {
     fn owner_of(&self, talk: u64) -> u64 {
         let owners = self.owners.lock().unwrap_or_else(|e| e.into_inner());
         owners.iter().rev().find(|(t, _)| *t == talk).map_or(0, |(_, o)| *o)
+    }
+
+    /// A review is the thing on screen (the "Listening" cue must not cover it).
+    fn review_on_screen(&self) -> bool {
+        self.tagged.review_on_screen()
     }
 
     fn show(&self, talk: u64, payload: PanelPayload) {

@@ -56,6 +56,10 @@ impl ControlsUi for PanelUi {
             Box::new(move || panel.hide(owner)),
         );
     }
+
+    fn review_on_screen(&self) -> bool {
+        self.panel.review_on_screen()
+    }
 }
 
 /// When a hide is applied and an approval is pending, the review comes back. The panel holds the controls only
@@ -93,5 +97,9 @@ impl ControlsUi for KeyCheckedUi {
 
     fn hide_after(&self, owner: u64, secs: u64) {
         self.inner.hide_after(owner, secs);
+    }
+
+    fn review_on_screen(&self) -> bool {
+        self.inner.review_on_screen()
     }
 }
