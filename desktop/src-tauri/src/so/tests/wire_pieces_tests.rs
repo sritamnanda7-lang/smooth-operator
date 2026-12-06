@@ -79,6 +79,7 @@ fn swallow_inner() {
 }
 
 // ---------- M8: no idle thread (Linux: the child counts its own OS threads by name) ----------
+#[cfg(target_os = "linux")]
 const WATCHED: [&str; 5] = ["so-approval", "so-resume", "so-draft", "so-keyget", "so-prune"];
 
 #[cfg(target_os = "linux")]
