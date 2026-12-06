@@ -27,6 +27,10 @@ pub fn setup(app: &AppHandle) {
     panel::create(app);
     link::setup(app); // before stt: the executor needs the managed `Link`
     stt::setup(app);
+    // The tray's "Clear activity log" item (added in tray.rs) reaches this global handler; no Handy file routes it.
+    app.on_menu_event(|app, event| {
+        safety::activity::on_menu(app, event.id.as_ref());
+    });
     let hotkey = settings::load_hotkey(app, Platform::current());
     let report = fncheck::check(&*fncheck::system_env(), hotkey);
     if report.has_problem() {

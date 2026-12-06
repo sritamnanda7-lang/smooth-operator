@@ -10,7 +10,7 @@ cd "$(git rev-parse --show-toplevel)"
 BASE=handy-v0.10.0-base
 if [ "${1:-}" = "--base" ]; then BASE=${2:?--base needs a ref}; shift 2; fi
 HEAD_REF=${1:-HEAD}
-MAX_FILES=15
+MAX_FILES=16 # 7a FQ2 founder-approved breach for tray.rs (2026-11-20)
 MAX_LINES=1500
 EXCL=scripts/fork-size-exclude.txt
 PATHS=(desktop/src-tauri/src desktop/src desktop/src-tauri/Cargo.toml desktop/package.json)
