@@ -52,3 +52,10 @@ mod link_cmd_tests;
 mod exec_real_link_tests;
 mod rig_browser_tests;
 mod rig_release_tests;
+// Step 7a (risk, approval, block, stop, activity log, Docs paste, Calendar Save).
+mod brain_timed_keys_tests;
+mod exec_approval_tests;
+mod hotkey_chord_tests;
+mod safety_activity_tests;
+mod safety_approval_tests;
+mod safety_risk_tests;

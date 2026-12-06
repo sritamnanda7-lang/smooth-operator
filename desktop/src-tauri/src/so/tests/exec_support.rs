@@ -13,6 +13,7 @@ use crate::so::exec::ExecConfig;
 use crate::so::hotkey::watcher::Clock;
 use crate::so::safety::activity::{Activity, Ev};
 use crate::so::safety::approval::{ApprovalConfig, ChordKey, Decision, Desk, Grant, SwallowSet};
+use crate::so::safety::Controls;
 use crate::so::link::commands::LinkState;
 use crate::so::link::protocol::{Command, ResultCode};
 use crate::so::link::server::{CmdReply, LinkError};
@@ -22,7 +23,7 @@ use chrono::{DateTime, Duration as CDuration, LocalResult, NaiveDate, NaiveDateT
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // ---------- the config the tests use (distinct from EXEC so a hard-coded constant fails) ----------
 pub const LINK_WAIT: Duration = Duration::from_secs(35);
@@ -370,22 +371,20 @@ impl FrontApp for FakeFront {
 }
 
 /// Records every activity row as the integers it was given.
+pub type Row = (Ev, u32, u8, u8, u8);
 #[derive(Default)]
 pub struct FakeActivity {
-    pub rows: Mutex<Vec<(Ev, u32, u8, u8, u8)>>,
+    pub rows: Mutex<Vec<Row>>,
 }
 impl FakeActivity {
     pub fn new() -> Arc<Self> {
         Arc::new(FakeActivity::default())
     }
-    pub fn rows(&self) -> Vec<(Ev, u32, u8, u8, u8)> {
+    pub fn rows(&self) -> Vec<Row> {
         self.rows.lock().unwrap().clone()
     }
     pub fn evs(&self) -> Vec<Ev> {
         self.rows().into_iter().map(|r| r.0).collect()
-    }
-    pub fn count(&self, ev: Ev) -> usize {
-        self.evs().into_iter().filter(|e| *e == ev).count()
     }
 }
 impl Activity for FakeActivity {
@@ -410,9 +409,6 @@ impl FakeSwallow {
     }
     pub fn fills(&self) -> usize {
         self.fills.load(Ordering::SeqCst)
-    }
-    pub fn empties(&self) -> usize {
-        self.empties.load(Ordering::SeqCst)
     }
 }
 impl SwallowSet for FakeSwallow {
@@ -443,6 +439,42 @@ impl Extras {
     }
 }
 
+/// The `Controls` the key watcher calls: records chords and stop requests; can panic on demand (H12).
+pub struct FakeControls {
+    pub chords: Mutex<Vec<(ChordKey, Instant)>>,
+    pub stops: AtomicUsize,
+    pub panic_on_stop: AtomicBool,
+    pub panic_on_chord: AtomicBool,
+    /// What `stop()` answers: true = something was stopped.
+    pub stop_result: AtomicBool,
+}
+impl FakeControls {
+    pub fn new() -> Arc<Self> {
+        Arc::new(FakeControls {
+            chords: Mutex::new(vec![]),
+            stops: AtomicUsize::new(0),
+            panic_on_stop: AtomicBool::new(false),
+            panic_on_chord: AtomicBool::new(false),
+            stop_result: AtomicBool::new(true),
+        })
+    }
+}
+impl Controls for FakeControls {
+    fn chord(&self, k: ChordKey, began: Instant) {
+        self.chords.lock().unwrap().push((k, began));
+        if self.panic_on_chord.swap(false, Ordering::SeqCst) {
+            panic!("fake controls: chord panics (test H12)");
+        }
+    }
+    fn stop(&self) -> bool {
+        self.stops.fetch_add(1, Ordering::SeqCst);
+        if self.panic_on_stop.swap(false, Ordering::SeqCst) {
+            panic!("fake controls: stop panics (test H12)");
+        }
+        self.stop_result.load(Ordering::SeqCst)
+    }
+}
+
 // ---------- the rig ----------
 pub struct Shown {
     pub at_ms: u64,
@@ -456,7 +488,6 @@ pub struct Rig {
     pub media: Arc<FakeMedia>,
     pub launcher: Arc<FakeLauncher>,
     pub catalog: Arc<FakeCatalog>,
-    pub wall: Arc<FakeWall>,
     pub clock: Arc<FakeClock>,
     pub sleeps: Arc<Mutex<Vec<Duration>>>,
     /// Called with the index of every sleep (0-based); tests stop the task from here.
@@ -467,8 +498,6 @@ pub struct Rig {
     pub act: Arc<FakeActivity>,
     pub swallow: Arc<FakeSwallow>,
     pub desk: Arc<Desk>,
-    /// What the desk's `busy` closure reads besides the executor (tests can force "busy").
-    pub force_busy: Arc<AtomicBool>,
 }
 impl Rig {
     pub fn new() -> Self {
@@ -497,10 +526,8 @@ impl Rig {
             }
         });
         let cell: Arc<Mutex<Option<std::sync::Weak<Executor>>>> = Arc::new(Mutex::new(None));
-        let force_busy = Arc::new(AtomicBool::new(false));
-        let (cell2, fb2) = (cell.clone(), force_busy.clone());
-        let busy: Arc<dyn Fn() -> bool + Send + Sync> =
-            Arc::new(move || fb2.load(Ordering::SeqCst) || cell2.lock().unwrap().as_ref().and_then(|w| w.upgrade()).is_some_and(|e| e.busy()));
+        let cell2 = cell.clone();
+        let busy: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || cell2.lock().unwrap().as_ref().and_then(|w| w.upgrade()).is_some_and(|e| e.busy()));
         let x = Extras::new(clock.clone(), busy);
         let exec = Executor::new(
             Effects {
@@ -529,7 +556,6 @@ impl Rig {
             media,
             launcher,
             catalog,
-            wall,
             clock,
             sleeps,
             sleep_hook,
@@ -539,7 +565,6 @@ impl Rig {
             act: x.act,
             swallow: x.swallow,
             desk: x.desk,
-            force_busy,
         }
     }
     /// The task as the seam runs it: lines in, hold seconds out.
@@ -573,6 +598,21 @@ impl Rig {
             Decision::Skipped { .. } => panic!("expected Granted, got Skipped"),
             Decision::Ignored(w) => panic!("expected Granted, got Ignored({w:?})"),
         }
+    }
+    /// Runs the rest of a granted task the way the seam does (`PlanRunner::resume_plan`): the lines it shows.
+    pub fn resume_shown(&self, g: Grant) -> Vec<Shown> {
+        let shown: Mutex<Vec<Shown>> = Mutex::new(vec![]);
+        let clock = self.clock.clone();
+        match self.exec.resume_plan(g, &|lines: Vec<Line>| {
+            shown.lock().unwrap().push(Shown { at_ms: elapsed_ms(&clock), lines: lines.into_iter().map(|l| l.text).collect() });
+        }) {
+            Ok(_) => {}
+            Err(_) => panic!("resume_plan lost a race although no task was running"),
+        }
+        shown.into_inner().unwrap()
+    }
+    pub fn approve_and_resume_shown(&self) -> Vec<Shown> {
+        self.resume_shown(self.approve())
     }
     /// Approve and run the rest of the task.
     pub fn approve_and_resume(&self) -> TaskReport {
@@ -619,7 +659,6 @@ pub const CHROME_MISSING_TEXT: &str = "Google Chrome not found: install it for w
 
 // ---------- a SlowRouter that also returns steps, and a PlanRunner fake (seam tests) ----------
 use crate::so::rules::{Reply, SlowRouter};
-use std::time::Instant;
 
 pub struct PlanBrain {
     pub reply: Mutex<Reply>,
