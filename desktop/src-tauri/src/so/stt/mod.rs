@@ -111,7 +111,6 @@ pub fn setup(app: &AppHandle) {
     // live manager to on-demand so the mic is open only during a talk.
     real::MicModeSwitch::force_on_demand(&**rec.inner());
     let app_for_hotkey = app.clone();
-    let app_for_controls = app.clone();
     // One real Brain: the plan router and the Docs writer share its providers, limits and key store.
     let real_brain = app_brain(app);
     let writer: Arc<dyn Writer> = Arc::new(BrainWriter::new(real_brain.clone()));
@@ -139,7 +138,7 @@ pub fn setup(app: &AppHandle) {
     };
     // The approval controls go on the sink before the key watcher starts and takes it (`talk_sink`).
     let sink = match wired {
-        Some(w) => attach_controls(sink, w, Arc::new(move || so_settings::load_hotkey(&app_for_controls, Platform::current()))),
+        Some(w) => attach_controls(sink, w, Arc::new(crate::so::hotkey::current_hotkey)),
         None => sink,
     };
     let sink = Arc::new(sink);
@@ -170,6 +169,7 @@ fn attach_controls(sink: sink::SpeechSink, w: Wired, hotkey: Arc<dyn Fn() -> Hot
         inner: PanelUi::new(panel.clone(), thread_later()),
         incomplete: Arc::new(move || keys.incomplete()),
     });
+    crate::so::safety::activity::set_tray_ui(ui.clone());
     let (stopper, busy) = (w.exec.clone(), w.exec.clone());
     let controls = DeskControls::new(w.desk, w.exec, Arc::new(move || stopper.stop()), Arc::new(move || busy.busy()), ui, hotkey);
     reshow_on_hide(&panel, &controls);

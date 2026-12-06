@@ -311,11 +311,18 @@ pub struct BlockingKeys {
     state: Mutex<(Modifiers, bool)>,
     /// True if the last fill could not build one of the 3 hotkeys (the key would then reach the front app).
     incomplete: AtomicBool,
+    /// The hotkey now in force, kept in memory so the panel text never reads the settings store on the watcher thread.
+    choice: Mutex<HotkeyChoice>,
 }
 
 impl BlockingKeys {
     fn new(target: HotkeyChoice) -> Self {
-        BlockingKeys { set: Arc::new(Mutex::new(std::collections::HashSet::new())), state: Mutex::new((target.modifier(), false)), incomplete: AtomicBool::new(false) }
+        BlockingKeys {
+            set: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            state: Mutex::new((target.modifier(), false)),
+            incomplete: AtomicBool::new(false),
+            choice: Mutex::new(target),
+        }
     }
 
     /// The set the listener reads.
@@ -352,6 +359,7 @@ impl BlockingKeys {
 
     /// The hotkey changed: a filled set is rebuilt for the new hotkey at once.
     pub fn set_target(&self, choice: HotkeyChoice) {
+        *self.choice.lock().unwrap_or_else(|e| e.into_inner()) = choice;
         let mut st = self.lock_state();
         st.0 = choice.modifier();
         self.apply(&st);
@@ -392,8 +400,13 @@ pub fn swallow_set() -> Arc<dyn SwallowSet> {
     swallow_keys()
 }
 
-// The desk takes `swallow_set()` when the app wires it (7a increment 6) and tests read `entries()`; this
-// reference avoids a dead-code warning without an allow (same trick as `so/mod.rs`).
+/// The hotkey now in force (set at start and by `set_target`): what the approval review's key hint shows.
+pub fn current_hotkey() -> HotkeyChoice {
+    *swallow_keys().choice.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// Tests read `entries()` and the desk takes `swallow_set()`; this reference avoids a dead-code warning
+// without an allow (same trick as `so/mod.rs`).
 const _: () = {
     let _ = swallow_set;
     let _ = BlockingKeys::entries;

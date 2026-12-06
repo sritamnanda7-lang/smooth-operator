@@ -3,12 +3,13 @@
 //! Plan: draft/step-7a-plan.md (l), (m), FQ7. A write error never stops a task.
 
 use crate::so::exec::ops::WallClock;
-use crate::so::panel::{panel_out, Kind, Line, PanelPayload};
+use super::ControlsUi;
+use crate::so::panel::{next_owner, panel_out, Kind, Line, PanelPayload};
 use chrono::{LocalResult, NaiveDate};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::menu::MenuItem;
 use tauri::AppHandle;
 
@@ -196,14 +197,41 @@ pub fn on_menu_with(id: &str, clear: &dyn Fn() -> bool, say: &dyn Fn(Line)) -> b
     true
 }
 
+/// The tray's `say`: the text goes through the controls' `ControlsUi` (the sink's `TaggedPanel`) under a fresh owner,
+/// and is hidden by that owner after `CLEARED_SECS`. So a pending review is told it was covered, and comes back when
+/// the text hides (a plain write to the raw panel would leave the desk thinking the review is still up).
+pub fn say_via(ui: Arc<dyn ControlsUi>) -> Box<dyn Fn(Line) + Send + Sync> {
+    Box::new(move |line| {
+        let owner = next_owner();
+        ui.show_lines(owner, vec![line]);
+        ui.hide_after(owner, CLEARED_SECS);
+    })
+}
+
+/// The controls' panel side, set once when the approval controls are built (`stt::attach_controls`).
+static TRAY_UI: OnceLock<Arc<dyn ControlsUi>> = OnceLock::new();
+
+pub fn set_tray_ui(ui: Arc<dyn ControlsUi>) {
+    let _ = TRAY_UI.set(ui);
+}
+
 /// `app.on_menu_event` handler: our id clears the log and shows the text; other ids are ignored.
 pub fn on_menu(app: &AppHandle, id: &str) -> bool {
     let do_clear = || match (activity_dir(app), crate::portable::app_log_dir(app).ok()) {
         (Some(a), Some(l)) => clear(&a, &l).is_ok(),
         _ => false,
     };
-    let say = |line: Line| crate::so::panel::show_timed(&panel_out(app), PanelPayload::new(vec![line]), std::time::Duration::from_secs(CLEARED_SECS));
-    on_menu_with(id, &do_clear, &say)
+    let say: Box<dyn Fn(Line) + Send + Sync> = match TRAY_UI.get() {
+        Some(ui) => say_via(ui.clone()),
+        // No approval controls (no speech, not macOS): nothing can be pending, the raw panel is fine.
+        None => {
+            let app = app.clone();
+            Box::new(move |line| {
+                crate::so::panel::show_timed(&panel_out(&app), PanelPayload::new(vec![line]), std::time::Duration::from_secs(CLEARED_SECS))
+            })
+        }
+    };
+    on_menu_with(id, &do_clear, &*say)
 }
 
 // `on_menu` and `clear_menu_item` are used by the app on macOS builds only (the tray); `file_activity` by `exec/real.rs`.
@@ -212,4 +240,5 @@ const _: () = {
     let _ = file_activity;
     let _ = clear_menu_item;
     let _ = on_menu;
+    let _ = set_tray_ui;
 };
