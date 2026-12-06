@@ -2,10 +2,14 @@
 // Panel page logic. Untrusted text goes in through `textContent` only: never innerHTML, never a
 // class name taken from the payload. (`textContent` sets plain text; `innerHTML` would parse it as
 // HTML, so a line like `<img onerror=...>` could run code.)
-// Wire format (from Rust): { v: 1, lines: [{ text: string, kind: "info" | "listening" | "warn" }] }.
+// Wire format (from Rust): { v: 1, lines: [{ text: string, kind: "info" | "listening" | "warn" }],
+// review?: { title: string, body: string, keys: string } }. A review (an approval waiting) adds a title,
+// the full draft in a scrollable box and a key hint, all as plain text.
 
 const MAX_LINES = 6;
 const MAX_CHARS = 200;
+const MAX_REVIEW_BODY = 16000;
+const MAX_REVIEW_LINE = 300;
 
 /** Fixed map: payload kind -> CSS class. Nothing else may ever become a class name. */
 export const KIND_CLASS: Readonly<Record<string, string>> = Object.freeze({
@@ -29,7 +33,29 @@ function classFor(kind: unknown): string {
   return KIND_CLASS.info;
 }
 
-/** Render a payload into `root` using textContent only. Returns true if applied, false if ignored (bad version, not an array, ...). At most 6 lines. */
+/** One `div` with a fixed class and plain text; the class never comes from the payload. */
+function textDiv(doc: Document, cls: string, text: string): HTMLElement {
+  const el = doc.createElement("div");
+  el.className = cls;
+  el.textContent = text;
+  return el;
+}
+
+/** The review as three elements (title, body, keys), or none if it is not `{title, body, keys}` strings. */
+function reviewEls(doc: Document, review: unknown): HTMLElement[] {
+  if (!isPlainObject(review)) return [];
+  const { title, body, keys } = review;
+  if (typeof title !== "string" || typeof body !== "string" || typeof keys !== "string") {
+    return [];
+  }
+  return [
+    textDiv(doc, "so-review-title", title.slice(0, MAX_REVIEW_LINE)),
+    textDiv(doc, "so-review-body", body.slice(0, MAX_REVIEW_BODY)),
+    textDiv(doc, "so-review-keys", keys.slice(0, MAX_REVIEW_LINE)),
+  ];
+}
+
+/** Render a payload into `root` using textContent only. Returns true if applied, false if ignored (bad version, not an array, ...). At most 6 lines, then the review if there is a valid one. */
 export function renderPayload(root: HTMLElement, payload: unknown): boolean {
   if (
     !isPlainObject(payload) ||
@@ -43,11 +69,9 @@ export function renderPayload(root: HTMLElement, payload: unknown): boolean {
   for (const item of payload.lines) {
     if (els.length >= MAX_LINES) break;
     if (!isPlainObject(item) || typeof item.text !== "string") continue;
-    const el = doc.createElement("div");
-    el.className = classFor(item.kind);
-    el.textContent = item.text.slice(0, MAX_CHARS);
-    els.push(el);
+    els.push(textDiv(doc, classFor(item.kind), item.text.slice(0, MAX_CHARS)));
   }
+  els.push(...reviewEls(doc, payload.review));
   root.replaceChildren(...els);
   return true;
 }

@@ -19,6 +19,8 @@ body {
   color: #f2f2f2;
   user-select: none;
   -webkit-user-select: none;
+  /* a review is taller than the compact lines: the body scrolls, the rest stays */
+  max-height: 100vh;
 }
 #panel:empty {
   display: none;
@@ -38,4 +40,17 @@ body {
 }
 .so-info {
   color: #f2f2f2;
+}
+.so-review-title {
+  font-weight: 600;
+}
+.so-review-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.so-review-keys {
+  color: #b8b8c0;
+  font-size: 12px;
 }
