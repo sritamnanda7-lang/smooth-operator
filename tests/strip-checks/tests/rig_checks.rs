@@ -154,25 +154,39 @@ fn log_lines(src: &str, needle: &str) -> Vec<String> {
 #[test]
 fn t1_the_debug_setup_logs_test_browser_active_or_rejected_and_nothing_else_about_it() {
     // Fix round 1: run.sh waits for `test_browser=active` before any phrase, so the app must say which it was.
-    let stt = non_test(&read(&format!("{SRC}/so/stt/mod.rs")));
+    // s02 (frozen) allows log macros in so/stt/ only in metrics.rs, so the two keyword lines live there, in
+    // `#[cfg(debug_assertions)] pub fn test_browser(active: bool)`, and stt/mod.rs only calls it.
+    let m = non_test(&read(&format!("{SRC}/so/stt/metrics.rs")));
     for needle in [LOG_ACTIVE, LOG_REJECTED] {
-        let hits = log_lines(&stt, needle);
-        assert_eq!(hits.len(), 1, "so/stt/mod.rs must log `{needle}` exactly once, found {hits:?}");
+        let hits = log_lines(&m, needle);
+        assert_eq!(hits.len(), 1, "so/stt/metrics.rs must log `{needle}` exactly once, found {hits:?}");
         let line = &hits[0];
         assert!(line.contains("log::") || line.contains("info!") || line.contains("warn!"), "`{needle}` must be in a log call: {line}");
         // Keyword only: no format arguments, so no path or other text can ride along.
-        assert!(!line.contains("{}") && !line.contains("{:") && !line.contains("{") && line.matches(',').count() == 0, "`{needle}` log line must carry no arguments: {line}");
-        assert!(ungated(&stt, needle).is_empty(), "`{needle}` must sit under #[cfg(debug_assertions)] (release never logs it)");
+        assert!(!line.contains('{') && line.matches(',').count() == 0, "`{needle}` log line must carry no arguments: {line}");
+        assert!(ungated(&m, needle).is_empty(), "`{needle}` must sit under #[cfg(debug_assertions)] (release never logs it)");
     }
-    // The rejection log is the fail-closed branch, and it is not the same line as the accepted one.
-    assert_ne!(log_lines(&stt, LOG_ACTIVE), log_lines(&stt, LOG_REJECTED));
+    assert_ne!(log_lines(&m, LOG_ACTIVE), log_lines(&m, LOG_REJECTED));
+    // The function: debug-only, exact signature, and it is the only place those keywords are chosen.
+    let sig = "pub fn test_browser(active: bool)";
+    let at = m.find(sig).unwrap_or_else(|| panic!("so/stt/metrics.rs must define `{sig}`"));
+    let before: Vec<&str> = m[..at].lines().rev().take(3).collect();
+    assert!(before.iter().any(|l| l.contains(GATE)), "`{sig}` must carry #[cfg(debug_assertions)] directly above it");
+    // stt/mod.rs: reads the env, resolves, and reports through metrics; no keyword and no log macro of its own.
+    let stt = non_test(&read(&format!("{SRC}/so/stt/mod.rs")));
+    assert!(stt.contains("std::env::var(test_browser::ENV_FLAG)"), "so/stt/mod.rs must read the env value");
+    assert!(stt.contains("metrics::test_browser("), "configured_browser must call metrics::test_browser(..)");
+    assert!(ungated(&stt, "metrics::test_browser(").is_empty(), "the call must sit inside the debug-gated configured_browser");
+    for needle in [LOG_ACTIVE, LOG_REJECTED] {
+        assert!(log_lines(&stt, needle).is_empty(), "so/stt/mod.rs must not hold `{needle}` (s02): it lives in metrics.rs");
+    }
 }
 
 #[test]
 fn t1_the_log_keywords_appear_nowhere_outside_the_debug_setup() {
     let mut other = vec![];
     for (r, txt) in app_sources() {
-        if r.ends_with("so/stt/mod.rs") {
+        if r.ends_with("so/stt/metrics.rs") {
             continue;
         }
         for needle in [LOG_ACTIVE, LOG_REJECTED] {
@@ -181,7 +195,7 @@ fn t1_the_log_keywords_appear_nowhere_outside_the_debug_setup() {
             }
         }
     }
-    no_hits("test_browser log keywords outside so/stt/mod.rs", other);
+    no_hits("test_browser log keywords outside so/stt/metrics.rs", other);
     // The pure module logs nothing.
     let tb = non_test(&read(&format!("{SRC}/so/exec/test_browser.rs")));
     assert!(log_lines(&tb, "log::").is_empty() && log_lines(&tb, "println!").is_empty());
