@@ -1,19 +1,33 @@
 // SPDX-License-Identifier: FSL-1.1-MIT
-// SO Debug is opened by LaunchServices (cwd "/", read-only): the debug-only bindings export must use an absolute
-// path and must not panic, or the app dies on launch (rig run.sh uses `open -n`).
+// SO Debug is opened by LaunchServices (cwd "/", read-only), where the debug-only cwd-relative bindings export
+// panics. The fix lives in the rig, not in Handy core: build-debug.sh makes the bundle's main executable a compiled
+// stub that chdir()s to a writable rig folder and execv()s the real binary.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const lib = readFileSync(join(import.meta.dirname, "..", "..", "..", "desktop", "src-tauri", "src", "lib.rs"), "utf8");
+const ROOT = join(import.meta.dirname, "..", "..", "..");
+const sh = readFileSync(join(ROOT, "scripts", "rig", "build-debug.sh"), "utf8");
+const lib = readFileSync(join(ROOT, "desktop", "src-tauri", "src", "lib.rs"), "utf8");
 
-describe("debug bindings export", () => {
-  it("writes to an absolute path from CARGO_MANIFEST_DIR, never a cwd-relative one", () => {
-    expect(lib).toContain('concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts")');
-    expect(lib).not.toMatch(/^\s*"\.\.\/src\/bindings\.ts",?$/m);
+describe("SO Debug launcher (build-debug.sh)", () => {
+  it("moves the real binary aside and compiles a stub as the main executable", () => {
+    expect(sh).toContain('mv "$APP/Contents/MacOS/$EXE" "$APP/Contents/MacOS/$EXE-bin"');
+    expect(sh).toMatch(/clang [^\n]*-o "\$APP\/Contents\/MacOS\/\$EXE" - <<'STUB'/);
   });
-  it("logs a failed export instead of panicking", () => {
-    expect(lib).not.toContain('.expect("Failed to export typescript bindings")');
-    expect(lib).toContain("typescript bindings not exported");
+  it("chdir()s to a writable rig folder, then execv()s (never spawns) the real binary", () => {
+    expect(sh).toContain('snprintf(run, sizeof run, "%s/run", rig);');
+    expect(sh).toContain("chdir(run)");
+    expect(sh).toContain("execv(real, argv)");
+    expect(sh).not.toMatch(/posix_spawn|fork\(|system\(/);
+    expect(sh.indexOf("chdir(run)")).toBeLessThan(sh.indexOf("execv(real, argv)"));
+  });
+  it("signs the real binary and the bundle with the SO Debug cert only", () => {
+    expect(sh).toContain('codesign --force --sign "$CERT" --entitlements "$ENT" "$APP/Contents/MacOS/$EXE-bin"');
+    expect(sh).toContain('codesign --force --deep --sign "$CERT" --entitlements "$ENT" "$APP"');
+  });
+  it("leaves the Handy core export untouched (strip-check s07)", () => {
+    expect(lib).toContain('"../src/bindings.ts",');
+    expect(lib).toContain('.expect("Failed to export typescript bindings")');
   });
 });

@@ -35,12 +35,42 @@ cd "$DESKTOP"
 bun run tauri build --debug --bundles app --config "$OVERLAY"
 
 [ -d "$APP" ] || { echo "build-debug: expected $APP after the build" >&2; exit 1; }
+
+# Launcher: a double-clicked app starts in "/" (read-only), where the debug build's cwd-relative bindings export
+# panics. The bundle's main executable becomes a compiled stub that chdir()s to a writable rig folder (so the export
+# lands in ~/so-rig/src/) and execv()s the real binary: exec, not spawn, so the process stays the app's own.
+EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")
+mv "$APP/Contents/MacOS/$EXE" "$APP/Contents/MacOS/$EXE-bin"
+clang -O2 -Wall -Werror -x c -o "$APP/Contents/MacOS/$EXE" - <<'STUB'
+#include <libgen.h>
+#include <mach-o/dyld.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  char exe[4096], real[4200], rig[1024], run[1100], src[1100];
+  uint32_t n = sizeof exe;
+  const char *home = getenv("HOME");
+  if (argc < 1 || !home || _NSGetExecutablePath(exe, &n) != 0) return 1;
+  snprintf(real, sizeof real, "%s-bin", exe);
+  snprintf(rig, sizeof rig, "%s/so-rig", home);
+  snprintf(run, sizeof run, "%s/run", rig);
+  snprintf(src, sizeof src, "%s/src", rig);
+  mkdir(rig, 0700); mkdir(run, 0700); mkdir(src, 0700);
+  if (chdir(run) != 0) { perror("so-debug: chdir"); return 1; }
+  argv[0] = real;
+  execv(real, argv);
+  perror("so-debug: execv");
+  return 1;
+}
+STUB
+
 ENT="$DESKTOP/src-tauri/Entitlements.plist"
-if [ -f "$ENT" ]; then
-  codesign --force --deep --sign "$CERT" --entitlements "$ENT" "$APP"
-else
-  codesign --force --deep --sign "$CERT" "$APP"
-fi
+[ -f "$ENT" ] || { echo "build-debug: missing $ENT" >&2; exit 1; }
+# The real binary is signed on its own first (it is not the main executable any more), then the bundle.
+codesign --force --sign "$CERT" --entitlements "$ENT" "$APP/Contents/MacOS/$EXE-bin"
+codesign --force --deep --sign "$CERT" --entitlements "$ENT" "$APP"
 
 # Verify what T4 promises: debug bundle id and the SO Debug certificate, not the release ones.
 GOT_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")
