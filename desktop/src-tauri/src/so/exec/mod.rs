@@ -8,6 +8,7 @@ pub mod metrics;
 pub mod ops;
 #[cfg(target_os = "macos")]
 pub mod real;
+pub mod test_browser;
 
 use crate::so::brain::plan::OpKind;
 use crate::so::link::protocol::ResultCode;

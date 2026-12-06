@@ -4,6 +4,7 @@
 
 use super::executor::{Browser, ChromeFront, Effects, Executor, FrontError};
 use super::ops::WallClock;
+use super::test_browser::{self, BrowserId};
 use super::{register, EXEC};
 use crate::so::hotkey::SystemClock;
 use crate::so::link::commands::LinkState;
@@ -31,8 +32,11 @@ impl Browser for LinkBrowser {
     }
 }
 
-/// Finds "Google Chrome" in `SystemCatalog` and opens it with `OpenLauncher` (starts it, or fronts it).
-pub struct ChromeOpener;
+/// Finds the browser (`BrowserId`, normally "Google Chrome") and opens it with `OpenLauncher` (starts it,
+/// or fronts it).
+pub struct ChromeOpener {
+    pub browser: BrowserId,
+}
 
 impl ChromeFront for ChromeOpener {
     fn front(&self) -> Result<(), FrontError> {
@@ -58,9 +62,12 @@ impl WallClock for LocalWall {
 /// `None` if the link was not set up (the app then keeps step 4's behaviour).
 pub fn build(app: &AppHandle) -> Option<Arc<Executor>> {
     let link = app.try_state::<Arc<Link>>()?.inner().clone();
+    // TODO(rig R2): read SO_TEST_BROWSER once at setup (debug builds only, like SO_DEBUG_INPUT in
+    // stt/mod.rs), call `test_browser::resolve`, and pass the result here. Until then: real Chrome.
+    let browser = test_browser::real_chrome();
     let fx = Effects {
         browser: Arc::new(LinkBrowser(link)),
-        chrome: Arc::new(ChromeOpener),
+        chrome: Arc::new(ChromeOpener { browser }),
         media: Arc::new(EnigoMediaKeys::new(app.clone())),
         apps: Arc::new(SystemCatalog),
         launcher: Arc::new(OpenLauncher),
