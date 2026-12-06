@@ -10,13 +10,11 @@ pub mod watcher;
 use super::panel::{Kind, Line, PanelOut, PanelPayload};
 use super::safety::approval::SwallowSet;
 use super::settings::{self, HotkeyChoice, Platform};
-#[allow(unused_imports)] // 7a stub: first user is the detector's Esc rule
 pub use detector::ESC_GAP;
-use detector::Detector;
-use handy_keys::{KeyEvent, KeyboardListener};
+use detector::{DetOut, Detector};
+use handy_keys::{BlockingHotkeys, Hotkey, Key, KeyEvent, KeyboardListener, Modifiers};
 use once_cell::sync::Lazy;
 use session::{Mode, Session, TalkEvent};
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
@@ -34,6 +32,11 @@ pub struct Engine {
     seq: u64,
     /// The running talk: its number and mode.
     talk: Option<(u64, Mode)>,
+    /// When the press now in progress began (a chord reports it, so the desk can tell a press that began
+    /// before the review was on screen).
+    press_began: Option<Instant>,
+    /// When the last plain Esc went down (two within `ESC_GAP` = stop).
+    last_esc: Option<Instant>,
 }
 
 impl Engine {
@@ -43,15 +46,33 @@ impl Engine {
             session: Session::new(),
             seq: 0,
             talk: None,
+            press_began: None,
+            last_esc: None,
         }
     }
 
-    fn run_outs(&mut self, outs: Vec<detector::DetOut>) -> Vec<TalkEvent> {
+    fn run_outs(&mut self, outs: Vec<detector::DetOut>, now: Instant) -> Vec<TalkEvent> {
         let mut events = Vec::new();
         for o in outs {
+            match o {
+                DetOut::Down => self.press_began = Some(now),
+                DetOut::PlainEsc => {
+                    // The 2nd Esc of a quick pair stops; the pair is used up, so a 3rd Esc starts a new one.
+                    // (A held-down Esc may repeat as key-downs: harmless, a stop with nothing running does nothing.)
+                    match self.last_esc.take() {
+                        Some(first) if now.saturating_duration_since(first) <= ESC_GAP => events.push(TalkEvent::StopRequest),
+                        _ => self.last_esc = Some(now),
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             if let Some(e) = self.session.on(o) {
                 self.track(e);
                 events.push(e);
+            }
+            if let DetOut::Chord(k) = o {
+                events.push(TalkEvent::Chord(k, self.press_began.unwrap_or(now)));
             }
         }
         if events.contains(&TalkEvent::Stopped(Mode::FreeTalk)) {
@@ -74,12 +95,12 @@ impl Engine {
 
     pub fn feed(&mut self, ev: &KeyEvent, now: Instant) -> Vec<TalkEvent> {
         let outs = self.detector.feed(ev, now);
-        self.run_outs(outs)
+        self.run_outs(outs, now)
     }
 
     pub fn tick(&mut self, now: Instant) -> Vec<TalkEvent> {
         let outs = self.detector.tick(now);
-        self.run_outs(outs)
+        self.run_outs(outs, now)
     }
 
     pub fn needs_tick(&self) -> bool {
@@ -113,6 +134,16 @@ impl Engine {
         self.detector = Detector::new(target.modifier());
         self.talk = None;
         self.session.reset()
+    }
+}
+
+/// Clears the watcher's `alive` flag when dropped. (A "drop guard": Rust runs `drop` when the value goes
+/// out of scope, which also happens while a panic unwinds.)
+struct AliveGuard(Arc<AtomicBool>);
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -204,8 +235,9 @@ pub fn start_with(
     let spawned = std::thread::Builder::new()
         .name("so-hotkey-watcher".into())
         .spawn(move || {
+            // Cleared when the loop ends for any reason, also a panic, so `start` can restart it.
+            let _alive = AliveGuard(alive_for_run);
             watcher::run(rx, initial, sink, panel_for_run, clock);
-            alive_for_run.store(false, Ordering::SeqCst);
         });
     if spawned.is_err() {
         return Err(fail(&panel));
@@ -214,8 +246,8 @@ pub fn start_with(
     Ok(())
 }
 
-/// The real key source: the handy-keys listener (a global keyboard hook). It is created with an
-/// EMPTY blocking set, so nothing is swallowed yet; step 7 only has to fill that set.
+/// The real key source: the handy-keys listener (a global keyboard hook). It shares the one swallow set,
+/// which is empty until an approval is pending.
 struct ListenerSource(Mutex<KeyboardListener>);
 
 impl KeySource for ListenerSource {
@@ -255,24 +287,106 @@ pub fn start(app: &AppHandle, panel: Arc<dyn PanelOut>) {
             Box::new(move || settings::load_hotkey(&app_for_sink, Platform::current())),
         ))
     });
+    swallow_keys().set_target(initial);
     let make = || -> Result<Box<dyn KeySource>, SourceError> {
-        let blocking = Arc::new(Mutex::new(HashSet::new()));
-        let listener = KeyboardListener::new_with_blocking(blocking).map_err(|_| SourceError)?;
+        // The listener blocks exactly what the one shared `swallow_set()` holds (the desk fills and empties it);
+        // a restarted watcher gets the same set, never a fresh one.
+        let listener = KeyboardListener::new_with_blocking(swallow_keys().handle()).map_err(|_| SourceError)?;
         Ok(Box::new(ListenerSource(Mutex::new(listener))))
     };
     let _ = start_with(&STARTER, initial, &make, sink, panel, Arc::new(SystemClock));
 }
 
-/// The one shared set of keys the watcher swallows while an approval is pending (filled and emptied by
-/// the desk; follows `set_target`). Stub: not built yet.
-#[allow(dead_code)] // 7a stub: used when wired
-pub fn swallow_set() -> Arc<dyn SwallowSet> {
-    todo!("7a stub")
+/// The keys the listener swallows (never lets reach the front app) while an approval is pending: exactly
+/// {hotkey+Return, hotkey+KeypadEnter, hotkey+Escape}. Fn+Return arrives as KeypadEnter (spike Y4), hence
+/// both Enter keys. Plain keys carry no hotkey flag and never match. Only the desk fills and empties it;
+/// it follows the hotkey (`set_target`). One value for the whole app, shared with every watcher restart.
+pub struct BlockingKeys {
+    set: BlockingHotkeys,
+    /// (the hotkey's modifier, whether the set is filled), under one lock so fill and retarget cannot interleave.
+    state: Mutex<(Modifiers, bool)>,
 }
+
+impl BlockingKeys {
+    fn new(target: HotkeyChoice) -> Self {
+        BlockingKeys { set: Arc::new(Mutex::new(std::collections::HashSet::new())), state: Mutex::new((target.modifier(), false)) }
+    }
+
+    /// The set the listener reads.
+    fn handle(&self) -> BlockingHotkeys {
+        self.set.clone()
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, (Modifiers, bool)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Rewrites the shared set for the current state (call with the state lock held).
+    fn apply(&self, st: &(Modifiers, bool)) {
+        let mut set = self.set.lock().unwrap_or_else(|e| e.into_inner());
+        set.clear();
+        if st.1 {
+            for key in [Key::Return, Key::KeypadEnter, Key::Escape] {
+                if let Ok(h) = Hotkey::new(st.0, key) {
+                    set.insert(h);
+                }
+            }
+        }
+    }
+
+    /// The hotkey changed: a filled set is rebuilt for the new hotkey at once.
+    pub fn set_target(&self, choice: HotkeyChoice) {
+        let mut st = self.lock_state();
+        st.0 = choice.modifier();
+        self.apply(&st);
+    }
+
+    /// Read-only view of what is swallowed now: (modifier, key) pairs, in a fixed order. Empty when not filled.
+    pub fn entries(&self) -> Vec<(Modifiers, Key)> {
+        let set = self.set.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v: Vec<(Modifiers, Key)> = set.iter().filter_map(|h| h.key.map(|k| (h.modifiers, k))).collect();
+        v.sort_by_key(|(m, k)| (m.bits(), format!("{k:?}")));
+        v
+    }
+}
+
+impl SwallowSet for BlockingKeys {
+    fn fill(&self) {
+        let mut st = self.lock_state();
+        st.1 = true;
+        self.apply(&st);
+    }
+
+    fn empty(&self) {
+        let mut st = self.lock_state();
+        st.1 = false;
+        self.apply(&st);
+    }
+}
+
+static SWALLOW: Lazy<Arc<BlockingKeys>> = Lazy::new(|| Arc::new(BlockingKeys::new(HotkeyChoice::default_for(Platform::current()))));
+
+/// The one shared `BlockingKeys` (the concrete type: tests read its `entries()`).
+pub fn swallow_keys() -> Arc<BlockingKeys> {
+    SWALLOW.clone()
+}
+
+/// The same value as a `SwallowSet` (what the desk takes): filled and emptied by the desk; follows `set_target`.
+pub fn swallow_set() -> Arc<dyn SwallowSet> {
+    swallow_keys()
+}
+
+// The desk takes `swallow_set()` when the app wires it (7a increment 6) and tests read `entries()`; this
+// reference avoids a dead-code warning without an allow (same trick as `so/mod.rs`).
+const _: () = {
+    let _ = swallow_set;
+    let _ = BlockingKeys::entries;
+};
 
 /// Tell the running watcher about a new hotkey. False if it is not running (it will read the
 /// stored choice when it starts).
 pub fn set_target(choice: HotkeyChoice) -> bool {
+    swallow_keys().set_target(choice);
     STARTER.send(Msg::SetTarget(choice))
 }
 

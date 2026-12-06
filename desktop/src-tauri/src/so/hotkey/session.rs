@@ -10,6 +10,8 @@
 //! - FreeTalk: the press that started it: `Dirty` before its release -> Cancelled(FreeTalk); its clean
 //!   release -> nothing. Later: a new press (`Down`) ends the talk on its clean `Release` -> Stopped(FreeTalk);
 //!   `Hold` during FreeTalk never starts push-to-talk; a `Dirty` press does not end it.
+//! - `Chord` (7a, Enter/Esc with the hotkey held): Armed -> Disarmed (never a talk); PushToTalk -> Cancelled;
+//!   free-talk keeps running (a chord press does not end it). The engine adds the `TalkEvent::Chord` itself.
 //! - `reset()` (hotkey changed): active talk -> Cancelled(mode); Idle -> None. Always ends in Idle.
 
 use super::detector::DetOut;
@@ -32,10 +34,8 @@ pub enum TalkEvent {
     Stopped(Mode),
     Cancelled(Mode),
     /// 7a: hotkey+Enter / hotkey+Esc, with the time the press began.
-    #[allow(dead_code)] // 7a stub: used when wired
     Chord(ChordKey, Instant),
     /// 7a: Esc twice within `ESC_GAP`.
-    #[allow(dead_code)] // 7a stub: used when wired
     StopRequest,
 }
 
@@ -94,6 +94,7 @@ impl Session {
                 None
             }
             (State::Armed, DetOut::Dirty)
+            | (State::Armed, DetOut::Chord(_))
             | (State::Armed, DetOut::Release { clean: false })
             | (State::Tapped, DetOut::Dirty)
             | (State::Tapped, DetOut::TapExpired) => {
@@ -117,6 +118,7 @@ impl Session {
                 Some(TalkEvent::Stopped(PushToTalk))
             }
             (State::PushToTalk, DetOut::Dirty)
+            | (State::PushToTalk, DetOut::Chord(_))
             | (State::PushToTalk, DetOut::Release { clean: false }) => {
                 self.state = State::Idle;
                 Some(TalkEvent::Cancelled(PushToTalk))
@@ -134,7 +136,7 @@ impl Session {
                 self.state = State::FreeTalk(Free::Ending { dirty: false });
                 None
             }
-            (State::FreeTalk(Free::Ending { .. }), DetOut::Dirty) => {
+            (State::FreeTalk(Free::Ending { .. }), DetOut::Dirty | DetOut::Chord(_)) => {
                 self.state = State::FreeTalk(Free::Ending { dirty: true });
                 None
             }

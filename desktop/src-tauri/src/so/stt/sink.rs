@@ -25,6 +25,8 @@ use super::{HEARD_SECS, MIC_OPEN_AT, MicOpenAt};
 use crate::so::hotkey::session::{Mode, TalkEvent};
 use crate::so::hotkey::watcher::{Clock, TalkSink};
 use crate::so::brain::metrics as brain_metrics;
+use crate::so::rules::phrase::{match_command, FastCommand};
+use crate::so::rules::router::NOTHING_TO_STOP_TEXT;
 use crate::so::rules::{metrics as rules_metrics, PassThrough, PlanRunner, Route, SlowRouter, TranscriptRouter, THINKING_TEXT};
 use crate::so::panel::{self, Kind, Line, PanelAction, PanelOut, PanelPayload, TaggedPanel};
 use crate::so::safety::activity::{Activity, Ev};
@@ -34,6 +36,7 @@ use crate::so::settings::HotkeyChoice;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::collections::VecDeque;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -44,6 +47,7 @@ pub const DIDNT_CATCH_TEXT: &str = "Didn't catch that";
 pub const SPEECH_FAILED_TEXT: &str = "Speech failed: try again";
 pub const MIC_FAILED_TEXT: &str = "Microphone could not start: check Settings → Privacy → Microphone";
 pub const HEARD_PREFIX: &str = "Heard: ";
+pub const STOPPED_TEXT: &str = "Stopped";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelState {
@@ -150,6 +154,8 @@ struct Delivery {
     panel: Arc<TaggedPanel>,
     /// 7a: where the sink's own events (a blocked request) are counted. Set once by `with_activity`.
     activity: OnceLock<Arc<dyn Activity>>,
+    /// 7a: where a spoken "stop" and the key watcher's `Chord` / `StopRequest` go. Set once by `with_controls`.
+    controls: OnceLock<Arc<dyn Controls>>,
 }
 
 impl Delivery {
@@ -176,6 +182,19 @@ impl Delivery {
                 log.record(Ev::Blocked, talk as u32, 0, 0, 0);
             }
             lines.push(Line::new(BLOCKED_TEXT, Kind::Warn));
+            self.panel.show(talk, PanelPayload::new(lines));
+            schedule_hide(&self.panel, talk);
+            return;
+        }
+        // A spoken stop ("stop", "cancel", ...) goes straight to `Controls`, never to the brain (outcome 8).
+        if let (Some(controls), Some(FastCommand::Stop)) = (self.controls.get(), match_command(text)) {
+            let ms = self.clock.now().saturating_duration_since(stopped_at).as_millis() as u64;
+            rules_metrics::fast_rule(8, ms);
+            let stopped = controls.stop();
+            if let Some(log) = self.activity.get() {
+                log.record(Ev::Stopped, talk as u32, 0, 0, u8::from(stopped));
+            }
+            lines.push(Line::new(if stopped { STOPPED_TEXT } else { NOTHING_TO_STOP_TEXT }, Kind::Info));
             self.panel.show(talk, PanelPayload::new(lines));
             schedule_hide(&self.panel, talk);
             return;
@@ -277,6 +296,7 @@ impl SpeechSink {
             runner,
             panel: panel.clone(),
             activity: OnceLock::new(),
+            controls: OnceLock::new(),
         });
         let worker = Worker {
             rec: recorder,
@@ -347,10 +367,11 @@ impl SpeechSink {
         self
     }
 
-    /// 7a: where `Chord` and `StopRequest` go (straight from `on_event`, not through the `so-speech` queue).
-    /// Stub: not wired yet.
-    #[allow(dead_code)] // 7a stub: used when wired
-    pub fn with_controls(self, _c: Arc<dyn Controls>) -> Self {
+    /// 7a: where `Chord`, `StopRequest` and a spoken "stop" go. `Chord` and `StopRequest` reach `Controls`
+    /// straight from `on_event` on the key watcher's thread (never through the `so-speech` queue, which may be
+    /// busy), so they must not block. Without it they are ignored.
+    pub fn with_controls(self, c: Arc<dyn Controls>) -> Self {
+        let _ = self.delivery.controls.set(c);
         self
     }
 
@@ -372,10 +393,28 @@ impl SpeechSink {
 const _: () = {
     let _ = SpeechSink::new;
     let _ = SpeechSink::with_activity; // wired by the app in 7a increment 6
+    let _ = SpeechSink::with_controls;
 };
 
 impl TalkSink for SpeechSink {
     fn on_event(&self, event: TalkEvent) {
+        // Key-watcher events for the safety layer: called here, on the watcher thread. A panic inside
+        // `Controls` is caught (`catch_unwind`), so the key watcher keeps running.
+        match event {
+            TalkEvent::Chord(k, began) => {
+                if let Some(c) = self.delivery.controls.get() {
+                    let _ = catch_unwind(AssertUnwindSafe(|| c.chord(k, began)));
+                }
+                return;
+            }
+            TalkEvent::StopRequest => {
+                if let Some(c) = self.delivery.controls.get() {
+                    let _ = catch_unwind(AssertUnwindSafe(|| c.stop()));
+                }
+                return;
+            }
+            _ => {}
+        }
         let talk = match event {
             TalkEvent::Started(_) => {
                 let n = self.talk.fetch_add(1, Ordering::SeqCst) + 1;

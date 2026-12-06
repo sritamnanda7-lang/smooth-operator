@@ -14,7 +14,7 @@ pub enum FastCommand {
     Media(MediaKey),
     Open(String),
     SwitchTo(String),
-    /// 7a: stop, stop it, stop that, cancel, cancel that.
+    /// 7a: stop, stop it, stop that, cancel, cancel that (the sink hands it to `Controls::stop`).
     Stop,
 }
 
@@ -23,6 +23,7 @@ pub const MAX_APP_CHARS: usize = 40;
 
 const PLAY_PAUSE: &[&str] = &["play", "resume", "play music", "resume music", "pause", "pause music", "pause the music"];
 const NEXT: &[&str] = &["next", "next track", "next song", "skip", "skip song", "skip track", "skip this song"];
+const STOP: &[&str] = &["stop", "stop it", "stop that", "cancel", "cancel that"];
 const PREVIOUS: &[&str] = &["previous", "previous track", "previous song", "last track", "last song"];
 
 /// Same cleaning for spoken text and app names: lowercase; `&` becomes "and"; every character that is
@@ -80,6 +81,9 @@ pub fn match_command(text: &str) -> Option<FastCommand> {
         if rows.contains(&n.as_str()) {
             return Some(FastCommand::Media(key));
         }
+    }
+    if STOP.contains(&n.as_str()) {
+        return Some(FastCommand::Stop);
     }
     let app = |x: &str| {
         let words = x.split(' ').count();
