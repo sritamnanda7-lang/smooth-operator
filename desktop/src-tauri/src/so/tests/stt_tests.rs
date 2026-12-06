@@ -2,6 +2,7 @@
 //! Step 2 tests T1-T20, T27 (and tap, T19). Fakes only: recorder, transcriber, clock, tap, stopper, panel.
 //! No audio, no model, no OS calls. Real sleeps are only used to let threads run (and the 4 s hide timer).
 //! Numbers follow draft/step-2-plan.md.
+use super::rules_support::{in_child, run_isolated};
 use crate::so::hotkey::detector::{DetOut, Detector};
 use crate::so::hotkey::session::Mode::{FreeTalk, PushToTalk};
 use crate::so::hotkey::session::{Session, TalkEvent};
@@ -885,20 +886,22 @@ fn t15_heard_line_trims_cuts_and_round_trips_nasty_text() {
 
 #[test]
 fn t16_after_heard_hides_the_stored_last_payload_is_none() {
+    // `panel::last` is a process-global static that other tests' timers also clear: run alone in a child.
+    run_isolated(module_path!(), "t16_inner");
+}
+
+#[test]
+#[ignore]
+fn t16_inner() {
+    if !in_child() {
+        return;
+    }
     let h = H::new();
     let shown = PanelPayload::new(vec![Line::new("Heard: hello world", Kind::Info)]);
-    panel::set_last(Some(shown.clone())); // what the real panel stores on `show`
+    panel::set_last(Some(shown)); // what the real panel stores on `show`
     h.ptt();
     wait("Heard", || h.f.panel.texts().last().is_some_and(|t| t == "Heard: hello world"));
-    // Other tests' timers share this static; keep it armed until OUR hide happens.
-    let start = Instant::now();
-    while h.f.panel.hides() == 0 {
-        assert!(start.elapsed() < Duration::from_secs(7), "no hide after Heard");
-        if panel::last_payload().is_none() {
-            panel::set_last(Some(shown.clone()));
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_until("hide after Heard", Duration::from_secs(7), || h.f.panel.hides() >= 1);
     thread::sleep(Duration::from_millis(50));
     assert_eq!(panel::last_payload(), None, "timed hide must clear the stored payload");
 }
