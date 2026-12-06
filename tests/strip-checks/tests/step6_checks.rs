@@ -289,39 +289,72 @@ fn s07_no_core_file_changed_and_cargo_toml_and_lock_identical_to_step_5() {
     changed.extend(String::from_utf8_lossy(&others.stdout).lines().map(String::from));
     let core: Vec<&String> = changed.iter().filter(|f| !f.starts_with("desktop/src-tauri/src/so/") && !f.starts_with("desktop/src/so/")).collect();
     assert!(core.is_empty(), "core files changed (gate 9): {core:?}");
-    require_tag();
     let old = git_top(&["show", &format!("{BASE_TAG}:desktop/src-tauri/Cargo.lock")]);
     assert!(old.status.success(), "git show {BASE_TAG}:Cargo.lock failed");
-    let (removed, added) = lock_allow::diff_outside_approved(&String::from_utf8_lossy(&old.stdout), &read("desktop/src-tauri/Cargo.lock"));
+    let (old, new) = (String::from_utf8_lossy(&old.stdout).to_string(), read("desktop/src-tauri/Cargo.lock"));
+    let (removed, added) = lock_allow::diff_outside_approved_strict(&old, &new);
     assert!(removed.is_empty() && added.is_empty(), "Cargo.lock differs from {BASE_TAG} beyond the approved audit bump: removed {removed:?}, added {added:?}");
+    assert_eq!(lock_allow::top_level(&old), lock_allow::top_level(&new), "Cargo.lock top-level `version` and key set must equal {BASE_TAG}");
 }
 
 #[test]
 fn s07_lock_allowlist_is_exactly_the_approved_bump_and_can_fail() {
-    assert_eq!(lock_allow::APPROVED, [("cookie", "0.18.1", "0.18.3"), ("url", "2.5.8", "2.5.9"), ("form_urlencoded", "1.2.2", "1.2.3")]);
-    let lock = |pk: &[(&str, &str, &str)]| pk.iter().map(|(n, v, c)| format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nchecksum = \"{c}\"\n")).collect::<Vec<_>>().join("\n");
-    let base = [("cookie", "0.18.1", "a"), ("url", "2.5.8", "b"), ("form_urlencoded", "1.2.2", "c"), ("serde", "1.0.0", "d")];
-    let bumped = [("cookie", "0.18.3", "a2"), ("url", "2.5.9", "b2"), ("form_urlencoded", "1.2.3", "c2"), ("serde", "1.0.0", "d")];
-    let run = |new: &[(&str, &str, &str)]| lock_allow::diff_outside_approved(&lock(&base), &lock(new));
+    use lock_allow::{Approved, CRATES_IO as REG};
+    let approved: [Approved; 3] = [
+        ("cookie", "0.18.1", "0.18.3", REG, "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"),
+        ("url", "2.5.8", "2.5.9", REG, "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"),
+        ("form_urlencoded", "1.2.2", "1.2.3", REG, "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"),
+    ];
+    assert_eq!(lock_allow::APPROVED, approved, "allowlist pins names, versions, source and checksums");
+    // (name, version, source, checksum, deps)
+    type P<'a> = (&'a str, &'a str, &'a str, &'a str, &'a [&'a str]);
+    let lock = |pk: &[P]| pk.iter().map(|(n, v, s, c, d)| format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nsource = \"{s}\"\nchecksum = \"{c}\"\ndependencies = {d:?}\n")).collect::<Vec<_>>().join("\n");
+    let [ck, ur, fu] = approved;
+    let base: [P; 4] = [("cookie", "0.18.1", REG, "a", &["x"]), ("url", "2.5.8", REG, "b", &["x"]), ("form_urlencoded", "1.2.2", REG, "c", &["x"]), ("serde", "1.0.0", REG, "d", &["x"])];
+    let bumped: [P; 4] = [("cookie", "0.18.3", REG, ck.4, &["x"]), ("url", "2.5.9", REG, ur.4, &["x"]), ("form_urlencoded", "1.2.3", REG, fu.4, &["x"]), ("serde", "1.0.0", REG, "d", &["x"])];
+    let run = |new: &[P]| lock_allow::diff_outside_approved_strict(&lock(&base), &lock(new));
+    let nv = |n: &str, v: &str| (n.to_string(), v.to_string());
     assert_eq!(run(&bumped), (vec![], vec![]), "the approved bump alone passes");
     assert_eq!(run(&base), (vec![], vec![]), "no change passes");
     // an extra version change
     let mut extra = bumped;
-    extra[3] = ("serde", "1.0.1", "d2");
-    assert_eq!(run(&extra), (vec![("serde".into(), "1.0.0".into())], vec![("serde".into(), "1.0.1".into())]), "an extra version change is reported");
+    extra[3] = ("serde", "1.0.1", REG, "d2", &["x"]);
+    assert_eq!(run(&extra), (vec![nv("serde", "1.0.0")], vec![nv("serde", "1.0.1")]), "an extra version change is reported");
     // a different target version for cookie
     let mut other = bumped;
-    other[0] = ("cookie", "0.18.4", "a3");
-    let (r, a) = run(&other);
-    assert_eq!((r, a), (vec![("cookie".into(), "0.18.1".into())], vec![("cookie".into(), "0.18.4".into())]), "a different cookie target is reported");
+    other[0] = ("cookie", "0.18.4", REG, "a3", &["x"]);
+    assert_eq!(run(&other), (vec![nv("cookie", "0.18.1")], vec![nv("cookie", "0.18.4")]), "a different cookie target is reported");
     // an added package
-    let added = [bumped[0], bumped[1], bumped[2], bumped[3], ("evil", "0.1.0", "e")];
-    assert_eq!(run(&added), (vec![], vec![("evil".into(), "0.1.0".into())]), "an added package is reported");
+    let mut added = bumped.to_vec();
+    added.push(("evil", "0.1.0", REG, "e", &[]));
+    assert_eq!(run(&added), (vec![], vec![nv("evil", "0.1.0")]), "an added package is reported");
     // a removed package, and a checksum-only change for a non-listed package
-    assert_eq!(run(&bumped[..3]).0, vec![("serde".to_string(), "1.0.0".to_string())], "a removed package is reported");
+    assert_eq!(run(&bumped[..3]).0, vec![nv("serde", "1.0.0")], "a removed package is reported");
     let mut sum = bumped;
-    sum[3] = ("serde", "1.0.0", "tampered");
-    assert_eq!(run(&sum).1, vec![("serde".to_string(), "1.0.0".to_string())], "a checksum change for a non-listed package is reported");
+    sum[3] = ("serde", "1.0.0", REG, "tampered", &["x"]);
+    assert_eq!(run(&sum).1, vec![nv("serde", "1.0.0")], "a checksum change for a non-listed package is reported");
+    // source-only change, on a non-listed package and on an approved target
+    let mut src = bumped;
+    src[3] = ("serde", "1.0.0", "git+https://evil.example/serde", "d", &["x"]);
+    assert_eq!(run(&src).1, vec![nv("serde", "1.0.0")], "a source-only change is reported");
+    let mut src = bumped;
+    src[1] = ("url", "2.5.9", "git+https://evil.example/url", ur.4, &["x"]);
+    assert_eq!(run(&src), (vec![nv("url", "2.5.8")], vec![nv("url", "2.5.9")]), "an approved version from another source is reported");
+    // dependencies-only change, on a non-listed package and on an approved target
+    let mut dep = bumped;
+    dep[3] = ("serde", "1.0.0", REG, "d", &["x", "evil"]);
+    assert_eq!(run(&dep).1, vec![nv("serde", "1.0.0")], "a dependencies-only change is reported");
+    let mut dep = bumped;
+    dep[0] = ("cookie", "0.18.3", REG, ck.4, &["x", "evil"]);
+    assert_eq!(run(&dep), (vec![nv("cookie", "0.18.1")], vec![nv("cookie", "0.18.3")]), "an approved bump with changed dependencies is reported");
+    // approved name+version with the wrong checksum
+    let mut wrong = bumped;
+    wrong[2] = ("form_urlencoded", "1.2.3", REG, "tampered", &["x"]);
+    assert_eq!(run(&wrong), (vec![nv("form_urlencoded", "1.2.2")], vec![nv("form_urlencoded", "1.2.3")]), "an approved version with the wrong checksum is reported");
+    // top-level version / key set
+    let (a, b) = (lock_allow::top_level("version = 4\n[[package]]\nname = \"a\"\n"), lock_allow::top_level("version = 3\n[[package]]\nname = \"a\"\n"));
+    assert_ne!(a, b, "a top-level version change is detected");
+    assert_ne!(a, lock_allow::top_level("version = 4\n[metadata]\nx = 1\n[[package]]\nname = \"a\"\n"), "an extra top-level key is detected");
 }
 
 // ---- S8: SPDX headers on new files ----
