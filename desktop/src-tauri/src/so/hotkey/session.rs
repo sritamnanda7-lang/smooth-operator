@@ -13,6 +13,8 @@
 //! - `reset()` (hotkey changed): active talk -> Cancelled(mode); Idle -> None. Always ends in Idle.
 
 use super::detector::DetOut;
+use crate::so::safety::approval::ChordKey;
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -29,6 +31,12 @@ pub enum TalkEvent {
     Started(Mode),
     Stopped(Mode),
     Cancelled(Mode),
+    /// 7a: hotkey+Enter / hotkey+Esc, with the time the press began.
+    #[allow(dead_code)] // 7a stub: used when wired
+    Chord(ChordKey, Instant),
+    /// 7a: Esc twice within `ESC_GAP`.
+    #[allow(dead_code)] // 7a stub: used when wired
+    StopRequest,
 }
 
 /// Free-talk is "listening until a hotkey press ends it". These are the steps inside it.

@@ -27,6 +27,7 @@ use crate::so::hotkey::watcher::{Clock, TalkSink};
 use crate::so::brain::metrics as brain_metrics;
 use crate::so::rules::{metrics as rules_metrics, PassThrough, PlanRunner, Route, SlowRouter, TranscriptRouter, THINKING_TEXT};
 use crate::so::panel::{self, Kind, Line, PanelAction, PanelOut, PanelPayload, TaggedPanel};
+use crate::so::safety::Controls;
 use crate::so::settings::HotkeyChoice;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -324,6 +325,13 @@ impl SpeechSink {
         Self::build(recorder, transcriber, panel, clock, tap, stopper, hotkey, router, Some(brain), Some(runner))
     }
 
+    /// 7a: where `Chord` and `StopRequest` go (straight from `on_event`, not through the `so-speech` queue).
+    /// Stub: not wired yet.
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub fn with_controls(self, _c: Arc<dyn Controls>) -> Self {
+        self
+    }
+
     /// Debug builds only: a typed phrase enters as a new talk (talk id +1, `stopped_at` = now), then
     /// `deliver`, on its own thread so the caller returns at once. No "Listening" cue.
     #[cfg(debug_assertions)]
@@ -423,6 +431,8 @@ impl Worker {
                 self.blocked = false;
                 self.panel.hide(talk);
             }
+            // 7a: the sink's `on_event` hands these to `Controls` before they reach this queue.
+            TalkEvent::Chord(..) | TalkEvent::StopRequest => {}
         }
     }
 

@@ -4,6 +4,7 @@
 use super::{Res, MAX_DAYS_AHEAD};
 use crate::so::brain::plan::{Action, OpKind, WEEKDAYS};
 use crate::so::link::protocol::Command;
+use crate::so::safety::approval::Frozen;
 use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use tauri::Url;
 
@@ -57,6 +58,21 @@ pub fn cal_url(title: &str, date: &str, time: &str, minutes: Option<u16>, wall: 
     let stamp = |t: DateTime<Utc>| t.format("%Y%m%dT%H%M%SZ").to_string();
     let dates = format!("{}/{}", stamp(start), stamp(end));
     with_params(CAL_BASE, &[("action", "TEMPLATE"), ("text", title), ("dates", &dates)]).ok_or(Res::Failed)
+}
+
+/// 7a: the Calendar values computed once at park time (or at run when there are no guests): the editor URL
+/// (`add=` = guests joined by commas), UTC start and end, and the `when` text the review shows.
+/// Errors as `cal_url`. Stub.
+#[allow(dead_code)] // 7a stub: used when wired
+pub fn cal_frozen(
+    _title: &str,
+    _date: &str,
+    _time: &str,
+    _minutes: Option<u16>,
+    _guests: &[String],
+    _wall: &dyn WallClock,
+) -> Result<Frozen, Res> {
+    todo!("7a stub")
 }
 
 /// today / tomorrow / weekday (next occurrence; same weekday = today if still ahead) / YYYY-MM-DD.

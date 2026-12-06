@@ -100,6 +100,7 @@ impl TranscriptRouter for FastRouter {
             Some(FastCommand::Media(key)) => self.media(key, stopped_at),
             Some(FastCommand::Open(x)) => self.app(&x, false, stopped_at),
             Some(FastCommand::SwitchTo(x)) => self.app(&x, true, stopped_at),
+            Some(FastCommand::Stop) => todo!("7a stub"),
             None => {
                 let ms = self.clock.now().saturating_duration_since(stopped_at).as_millis() as u64;
                 metrics::fast_rule(0, ms);

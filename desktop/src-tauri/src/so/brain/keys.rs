@@ -4,7 +4,8 @@
 
 use super::provider::ProviderId;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// A wrapper type: no `Clone`, `Display`, `Serialize` or `specta::Type`; `Debug` prints "ApiKey(<redacted>)".
 pub struct ApiKey(String);
@@ -168,6 +169,35 @@ impl KeyStore for KeyringStore {
     }
     fn delete(&self, _p: ProviderId) -> Result<(), KeyError> {
         Err(KeyError::Backend)
+    }
+}
+
+/// How long a Keychain read may wait (the macOS "Allow access" dialog) before the user is told.
+#[allow(dead_code)] // 7a stub: used when wired
+pub const KEY_WAIT: Duration = Duration::from_secs(30);
+
+/// Wraps a store so `get` gives up after the wait (one read outstanding; a 2nd call waits on it).
+/// 7a stub: still passes `get` straight through, with no timeout.
+#[allow(dead_code)] // 7a stub: used when wired
+pub struct TimedKeys(Arc<dyn KeyStore>, Duration);
+
+impl TimedKeys {
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub fn new(inner: Arc<dyn KeyStore>, wait: Duration) -> Self {
+        TimedKeys(inner, wait)
+    }
+}
+
+impl KeyStore for TimedKeys {
+    fn set(&self, p: ProviderId, key: &ApiKey) -> Result<(), KeyError> {
+        self.0.set(p, key)
+    }
+    fn get(&self, p: ProviderId) -> Result<Option<ApiKey>, KeyError> {
+        let _wait = self.1;
+        self.0.get(p)
+    }
+    fn delete(&self, p: ProviderId) -> Result<(), KeyError> {
+        self.0.delete(p)
     }
 }
 

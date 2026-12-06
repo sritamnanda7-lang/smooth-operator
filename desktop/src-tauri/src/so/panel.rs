@@ -48,6 +48,17 @@ impl Line {
 pub struct PanelPayload {
     pub v: u8,
     pub lines: Vec<Line>,
+    /// 7a: a review (title, full text, key hint) for an approval; the panel then shows the larger window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewView>,
+}
+
+/// What the panel shows while an approval waits. `body` is at most 16,000 characters. Text only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewView {
+    pub title: String,
+    pub body: String,
+    pub keys: String,
 }
 
 impl PanelPayload {
@@ -61,7 +72,7 @@ impl PanelPayload {
                 kind: l.kind,
             })
             .collect();
-        PanelPayload { v: 1, lines }
+        PanelPayload { v: 1, lines, review: None }
     }
 
     /// The only JS ever sent to the panel: `window.soPanel.set(JSON.parse(<string literal>))`,
@@ -128,7 +139,7 @@ pub fn action_for(event: TalkEvent, hotkey: HotkeyChoice) -> PanelAction {
             PanelAction::ShowThenHide(one("Stopped".into(), Kind::Info), HIDE_AFTER_STOP)
         }
         TalkEvent::Cancelled(_) => PanelAction::Hide,
-        TalkEvent::Armed | TalkEvent::Disarmed => PanelAction::Ignore,
+        TalkEvent::Armed | TalkEvent::Disarmed | TalkEvent::Chord(..) | TalkEvent::StopRequest => PanelAction::Ignore,
     }
 }
 
@@ -216,6 +227,13 @@ impl TaggedPanel {
         self.panel.hide();
         set_last(None);
     }
+}
+
+/// A fresh owner id for `TaggedPanel` (each talk, injected transcript, resume and review re-show takes
+/// one; the newest owner wins). Stub: not wired yet.
+#[allow(dead_code)] // 7a stub: used when wired
+pub fn next_owner() -> u64 {
+    todo!("7a stub")
 }
 
 /// Panel page navigation rule: own page only. Dev server URL only when `debug` is true.

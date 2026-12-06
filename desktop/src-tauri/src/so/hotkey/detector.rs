@@ -18,11 +18,15 @@
 //! - `TapExpired`: a clean tap was not followed by a 2nd press within 400 ms (once, from `tick`).
 //! - `needs_tick()` is true only while a press is pending the 300 ms hold timer or a tap's window is open.
 
+use crate::so::safety::approval::ChordKey;
 use handy_keys::{Key, KeyEvent, Modifiers};
 use std::time::{Duration, Instant};
 
 pub const HOLD_AFTER: Duration = Duration::from_millis(300);
 pub const DOUBLE_TAP_GAP: Duration = Duration::from_millis(400);
+/// Two plain Esc presses at most this far apart mean "stop" (7a).
+#[allow(dead_code)] // 7a stub: used when wired
+pub const ESC_GAP: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetOut {
@@ -33,6 +37,12 @@ pub enum DetOut {
     DoubleTap,
     /// A lone tap's 400 ms double-tap window ran out (sent once, from `tick`).
     TapExpired,
+    /// 7a: Enter or Esc went down while the hotkey is held (one per press).
+    #[allow(dead_code)] // 7a stub: used when wired
+    Chord(ChordKey),
+    /// 7a: Esc went down with the hotkey up (two within `ESC_GAP` = stop).
+    #[allow(dead_code)] // 7a stub: used when wired
+    PlainEsc,
 }
 
 /// Where the target key is, as far as we know. (A Rust `enum` is a type that is exactly one of a

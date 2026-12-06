@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: FSL-1.1-MIT
+//! Step 7a: paste text into the front Chrome tab and give the user's clipboard back. Snapshot, write,
+//! `ready()`, re-check, Cmd+V, settle, restore. 7a stub: bodies are `todo!()`.
+
+#![allow(dead_code)] // 7a stub: wired in later increments; remove when implemented
+
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteError {
+    NotChrome,
+    NotFront,
+    ClipboardTooBig,
+    Clipboard,
+    Keys,
+    Stopped,
+}
+
+pub trait Paster: Send + Sync {
+    /// Snapshot, write (transient/concealed markers), `ready()`, stop and `changeCount` re-check, Cmd+V,
+    /// settle, restore.
+    fn paste(&self, text: &str, ready: &dyn Fn() -> Result<(), PasteError>, stop: &AtomicBool) -> Result<(), PasteError>;
+}
+
+pub trait FrontApp: Send + Sync {
+    fn is_chrome(&self) -> bool;
+}
+
+/// Real: Handy's `input::send_paste_ctrl_v` through `EnigoState`, on the main thread.
+pub trait KeyPoster: Send + Sync {
+    fn cmd_v(&self) -> Result<(), ()>;
+}
+
+/// How long after Cmd+V the clipboard is restored (spike Y3: 1 s kept).
+pub const PASTE_SETTLE: Duration = Duration::from_secs(1);
+pub const MAX_CLIP_BYTES: usize = 50 * 1024 * 1024;
+
+/// `board` = a named pasteboard for tests; `None` = the general one, looked up per call.
+pub struct MacPaster {
+    pub board: Option<String>,
+    pub keys: Arc<dyn KeyPoster>,
+    pub sleep: Arc<dyn Fn(Duration) + Send + Sync>,
+}
+
+impl Paster for MacPaster {
+    fn paste(&self, _text: &str, _ready: &dyn Fn() -> Result<(), PasteError>, _stop: &AtomicBool) -> Result<(), PasteError> {
+        todo!("7a stub")
+    }
+}

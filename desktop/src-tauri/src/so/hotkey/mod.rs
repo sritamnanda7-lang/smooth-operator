@@ -8,7 +8,10 @@ pub mod session;
 pub mod watcher;
 
 use super::panel::{Kind, Line, PanelOut, PanelPayload};
+use super::safety::approval::SwallowSet;
 use super::settings::{self, HotkeyChoice, Platform};
+#[allow(unused_imports)] // 7a stub: first user is the detector's Esc rule
+pub use detector::ESC_GAP;
 use detector::Detector;
 use handy_keys::{KeyEvent, KeyboardListener};
 use once_cell::sync::Lazy;
@@ -65,7 +68,7 @@ impl Engine {
                 self.talk = Some((self.seq, mode));
             }
             TalkEvent::Stopped(_) | TalkEvent::Cancelled(_) => self.talk = None,
-            TalkEvent::Armed | TalkEvent::Disarmed => {}
+            TalkEvent::Armed | TalkEvent::Disarmed | TalkEvent::Chord(..) | TalkEvent::StopRequest => {}
         }
     }
 
@@ -258,6 +261,13 @@ pub fn start(app: &AppHandle, panel: Arc<dyn PanelOut>) {
         Ok(Box::new(ListenerSource(Mutex::new(listener))))
     };
     let _ = start_with(&STARTER, initial, &make, sink, panel, Arc::new(SystemClock));
+}
+
+/// The one shared set of keys the watcher swallows while an approval is pending (filled and emptied by
+/// the desk; follows `set_target`). Stub: not built yet.
+#[allow(dead_code)] // 7a stub: used when wired
+pub fn swallow_set() -> Arc<dyn SwallowSet> {
+    todo!("7a stub")
 }
 
 /// Tell the running watcher about a new hotkey. False if it is not running (it will read the

@@ -14,6 +14,8 @@ pub enum FastCommand {
     Media(MediaKey),
     Open(String),
     SwitchTo(String),
+    /// 7a: stop, stop it, stop that, cancel, cancel that.
+    Stop,
 }
 
 pub const MAX_APP_WORDS: usize = 5;

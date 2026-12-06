@@ -11,6 +11,7 @@ pub mod hotkey;
 pub mod link;
 pub mod panel;
 pub mod rules;
+pub mod safety;
 pub mod settings;
 pub mod stt;
 pub mod webview;

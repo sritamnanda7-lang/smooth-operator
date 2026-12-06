@@ -4,6 +4,7 @@
 use super::keys::ApiKey;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::time::Duration;
 
 /// Which AI service. `snake_case` in JSON: "claude", "gemini".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -51,6 +52,16 @@ pub const CLAUDE_API_VERSION: &str = "2026-10-21";
 pub struct BrainRequest {
     pub system: &'static str,
     pub user: String,
+}
+
+/// 7a: NOT YET a field of `BrainRequest` (an existing test builds `BrainRequest { system, user }`; the plan's
+/// `pub format: ReplyFormat` is added when that test is migrated). What the reply should look like: the plan JSON (step 4) or plain text (step 7a drafts, with a token cap
+/// and a total time limit for the whole HTTP call).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // 7a stub: used when `BrainRequest.format` is added
+pub enum ReplyFormat {
+    Plan,
+    Text { max_tokens: u32, total: Duration },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

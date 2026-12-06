@@ -6,13 +6,16 @@
 pub mod executor;
 pub mod metrics;
 pub mod ops;
+pub mod paste;
 #[cfg(target_os = "macos")]
 pub mod real;
 pub mod test_browser;
 
+use crate::so::brain::draft::DraftError;
 use crate::so::brain::plan::OpKind;
 use crate::so::link::protocol::ResultCode;
 use crate::so::link::PORT_BUSY_TEXT;
+use paste::PasteError;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -42,6 +45,16 @@ pub struct ExecConfig {
     pub page_wait: Duration,
     pub task_deadline: Duration,
 }
+
+/// 7a waits (draft 40 s, `docs_check` 5 s, `cal_save` 32 s = extension worst case 15 s + 12 s + slack).
+/// NOT YET `ExecConfig` fields: existing tests build `ExecConfig { .. }` without them. They become
+/// `draft_wait`, `docs_check_wait`, `cal_wait` on `ExecConfig` (and in `EXEC`) when those tests are migrated.
+#[allow(dead_code)] // 7a stub: used when wired
+pub const DRAFT_WAIT: Duration = Duration::from_secs(40);
+#[allow(dead_code)] // 7a stub: used when wired
+pub const DOCS_CHECK_WAIT: Duration = Duration::from_secs(5);
+#[allow(dead_code)] // 7a stub: used when wired
+pub const CAL_WAIT: Duration = Duration::from_secs(32);
 
 /// yt/page waits are provisional (spike Z7 set them).
 pub const EXEC: ExecConfig = ExecConfig {
@@ -85,6 +98,18 @@ pub enum Res {
     Refused,
     Stopped,
     Deadline,
+    /// 7a: the AI draft failed.
+    #[allow(dead_code)] // 7a stub: used when wired
+    Draft(DraftError),
+    /// 7a: the paste failed or was not done.
+    #[allow(dead_code)] // 7a stub: used when wired
+    Paste(PasteError),
+    /// The user skipped an approval.
+    #[allow(dead_code)] // 7a stub: used when wired
+    Skipped,
+    /// The task is parked, waiting for the user's OK.
+    #[allow(dead_code)] // 7a stub: used when wired
+    Awaiting,
 }
 
 impl Res {
@@ -108,6 +133,8 @@ impl Res {
                 R::Unsafe => 21,
                 R::Cancelled => 22,
                 R::Error => 23,
+                R::Saved => 24,
+                R::NotFront => 25,
             },
             Res::ChromeMissing => 30,
             Res::NotPaired => 31,
@@ -128,6 +155,7 @@ impl Res {
             Res::Refused => 46,
             Res::Stopped => 47,
             Res::Deadline => 48,
+            Res::Draft(_) | Res::Paste(_) | Res::Skipped | Res::Awaiting => todo!("7a stub"),
         }
     }
     /// True: Done, Ext(Playing | Ad | Paused | EditorOpen).
@@ -137,6 +165,7 @@ impl Res {
 }
 
 /// What is left after a step's first op: nothing, a safe op not built yet, or an op that needs approval.
+/// (7a plan: `Tail` is removed and `StepResult` becomes `{ op, res }`; kept for now because existing tests build both.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tail {
     None,
@@ -202,7 +231,12 @@ pub fn result_text(s: &StepResult, guests_named: bool) -> String {
         | Res::Lost
         | Res::BadResult
         | Res::TooLong
-        | Res::Failed => FAILED_TEXT,
+        | Res::Failed
+        | Res::Ext(R::Saved | R::NotFront)
+        | Res::Draft(_)
+        | Res::Paste(_)
+        | Res::Skipped
+        | Res::Awaiting => FAILED_TEXT,
     };
     t.to_string()
 }

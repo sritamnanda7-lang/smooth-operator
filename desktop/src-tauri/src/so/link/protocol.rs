@@ -29,7 +29,7 @@ pub enum ExtMsg {
     Result { id: u32, r: ResultCode, ms: u32 },
 }
 
-/// The 14 result codes the extension may answer with (step 6). Never page text, titles, URLs or ids.
+/// The 14 result codes (16 with 7a: `Saved`, `NotFront`) the extension may answer with (step 6). Never page text, titles, URLs or ids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultCode {
     Playing,
@@ -46,6 +46,12 @@ pub enum ResultCode {
     Unsafe,
     Cancelled,
     Error,
+    /// 7a: `cal_save` finished (the editor URL was left after Save).
+    #[allow(dead_code)] // 7a stub: used when wired
+    Saved,
+    /// 7a: `docs_check` found the new Doc is not the front tab.
+    #[allow(dead_code)] // 7a stub: used when wired
+    NotFront,
 }
 
 /// A command for the extension (step 6). URLs are built by `exec::ops`, never from page data.
@@ -53,7 +59,14 @@ pub enum ResultCode {
 pub enum Command {
     YtPlay { url: String },
     DocsOpen,
+    /// Step 6 only: retired by 7a (replaced by `CalSave`).
     CalOpen { url: String },
+    /// 7a: open the frozen editor URL, click Save (and Send when there are guests).
+    #[allow(dead_code)] // 7a stub: used when wired
+    CalSave { url: String },
+    /// 7a: read-only check that the new Doc is the front tab.
+    #[allow(dead_code)] // 7a stub: used when wired
+    DocsCheck,
 }
 
 pub const MAX_CMD_ID: u32 = 2_147_483_647;
@@ -67,6 +80,7 @@ pub fn cmd_json(id: u32, c: &Command) -> String {
         Command::YtPlay { url } => json!({"t":"cmd","v":v,"id":id,"op":"yt_play","url":url}),
         Command::DocsOpen => json!({"t":"cmd","v":v,"id":id,"op":"docs_open"}),
         Command::CalOpen { url } => json!({"t":"cmd","v":v,"id":id,"op":"cal_open","url":url}),
+        Command::CalSave { .. } | Command::DocsCheck => todo!("7a stub"),
     }
     .to_string()
 }

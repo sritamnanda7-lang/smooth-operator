@@ -16,6 +16,7 @@ use crate::so::rules::hands::{AppLauncher, MediaKeys};
 use crate::so::rules::phrase::MediaKey;
 use crate::so::rules::router::{NEXT_TEXT, NO_ACCESSIBILITY_TEXT, PLAY_PAUSE_TEXT, PREVIOUS_TEXT};
 use crate::so::rules::PlanRunner;
+use crate::so::safety::approval::{ApprovalId, Grant};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -44,6 +45,7 @@ pub struct Effects {
     pub clock: Arc<dyn Clock>,
     /// Only called in slices of at most `poll`.
     pub sleep: Arc<dyn Fn(Duration) + Send + Sync>,
+    // 7a plan: `writer`, `paster`, `front`, `log` and `desk` are added when the tests that build `Effects { .. }` are migrated.
 }
 
 pub struct TaskReport {
@@ -51,6 +53,9 @@ pub struct TaskReport {
     pub not_run: usize,
     pub retries: u8,
     pub busy: bool,
+    /// 7a: set when the task parked at an approval.
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub awaiting: Option<ApprovalId>,
 }
 
 /// Panel events while a task runs.
@@ -90,6 +95,7 @@ fn op_code(op: OpKind) -> u8 {
         OpKind::AppSwitch => 2,
         OpKind::MediaKey => 3,
         OpKind::YoutubePlay => 4,
+        OpKind::DocsDraft => 11,
         OpKind::DocsOpen => 5,
         OpKind::DocsPaste => 6,
         OpKind::CalendarOpen => 7,
@@ -127,11 +133,18 @@ impl Executor {
         self.go(steps, &|_| {}).0
     }
 
-    /// Step-7 hook: sets the task's stop flag.
+    /// Step-7 hook: sets the task's stop flag. (7a plan: returns `bool`, also cancels the link command and
+    /// clears the desk. Still `()` because an existing test uses it as a `()` closure result.)
     pub fn stop(&self) {
         if let Some(flag) = self.running.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             flag.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Runs the rest of a parked task after an approval. `Err(grant)` = lost a race (another task runs).
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub fn try_resume(&self, _g: Grant) -> Result<TaskReport, Grant> {
+        todo!("7a stub")
     }
 
     pub fn busy(&self) -> bool {
@@ -145,7 +158,7 @@ impl Executor {
             let mut g = self.running.lock().unwrap_or_else(|e| e.into_inner());
             if g.is_some() {
                 metrics::exec(3, 0, 0, 0, 0);
-                return (TaskReport { steps: Vec::new(), not_run: steps.len(), retries: 0, busy: true }, Vec::new());
+                return (TaskReport { steps: Vec::new(), not_run: steps.len(), retries: 0, busy: true, awaiting: None }, Vec::new());
             }
             *g = Some(stop.clone());
         }
@@ -185,7 +198,7 @@ impl Executor {
                 }
             }
         }
-        let report = TaskReport { not_run: steps.len().saturating_sub(done.len()), steps: done, retries: t.retries, busy: false };
+        let report = TaskReport { not_run: steps.len().saturating_sub(done.len()), steps: done, retries: t.retries, busy: false, awaiting: None };
         (report, texts)
     }
 

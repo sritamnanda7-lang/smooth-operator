@@ -442,35 +442,7 @@ pub fn unknown_field_at(raw: &str) -> (u8, u8) {
 
 // ---------- risk and codes ----------
 
-/// Risk comes from the action kind (and guests) only; never from text the model wrote.
-pub fn risk_of(a: &Action) -> Risk {
-    match a {
-        Action::DocsNew { .. } => Risk::Approve,
-        Action::CalendarNewEvent { guests, .. } if !guests.is_empty() => Risk::Approve,
-        Action::OpenApp { .. }
-        | Action::SwitchApp { .. }
-        | Action::Media { .. }
-        | Action::OpenUrl { .. }
-        | Action::WebSearch { .. }
-        | Action::YoutubePlay { .. }
-        | Action::CalendarNewEvent { .. } => Risk::Safe,
-    }
-}
-
-/// One thing the executor does for a step (step 6). A step is a list of these.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpKind {
-    AppOpen,
-    AppSwitch,
-    MediaKey,
-    YoutubePlay,
-    DocsOpen,
-    DocsPaste,
-    CalendarOpen,
-    CalendarSave,
-    OpenUrl,
-    WebSearch,
-}
+pub use crate::so::safety::risk::{op_risk, risk_of, OpKind};
 
 /// The fixed op list per action.
 pub fn ops_of(a: &Action) -> &'static [OpKind] {
@@ -484,22 +456,6 @@ pub fn ops_of(a: &Action) -> &'static [OpKind] {
         Action::YoutubePlay { .. } => &[YoutubePlay],
         Action::DocsNew { .. } => &[DocsOpen, DocsPaste],
         Action::CalendarNewEvent { .. } => &[CalendarOpen, CalendarSave],
-    }
-}
-
-/// Risk of one op: DocsPaste Approve, CalendarSave = `risk_of(a)`, all others Safe.
-pub fn op_risk(op: OpKind, a: &Action) -> Risk {
-    match op {
-        OpKind::DocsPaste => Risk::Approve,
-        OpKind::CalendarSave => risk_of(a),
-        OpKind::AppOpen
-        | OpKind::AppSwitch
-        | OpKind::MediaKey
-        | OpKind::YoutubePlay
-        | OpKind::DocsOpen
-        | OpKind::CalendarOpen
-        | OpKind::OpenUrl
-        | OpKind::WebSearch => Risk::Safe,
     }
 }
 
