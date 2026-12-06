@@ -171,9 +171,9 @@ fn configured_browser() -> BrowserId {
     let value = std::env::var(test_browser::ENV_FLAG).ok();
     let browser = test_browser::resolve(value.as_deref(), &crate::so::rules::real::bundle_id_of);
     if browser.is_blocked() {
-        log::info!("test_browser=rejected");
+        metrics::test_browser(false);
     } else if browser != test_browser::real_chrome() {
-        log::info!("test_browser=active");
+        metrics::test_browser(true);
     }
     browser
 }
