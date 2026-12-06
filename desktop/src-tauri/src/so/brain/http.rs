@@ -23,12 +23,8 @@ pub const MAX_BODY: usize = 65_536;
 /// A new client for one call (dropped after it, so no idle pool threads). Redirects are off: a key
 /// never follows a redirect. `strict` = https only; shipped code always passes `true`, and only the
 /// provider tests (`with_base`, a local plain-http server) pass `false`.
-pub fn client(strict: bool) -> Result<reqwest::Client, ProviderError> {
-    client_for(strict, TOTAL_TIMEOUT)
-}
-
-/// `client` with its own total time for the whole exchange (the Docs writer waits longer than a plan call).
-pub fn client_for(strict: bool, total: Duration) -> Result<reqwest::Client, ProviderError> {
+/// `total` is the time for the whole exchange: `TOTAL_TIMEOUT` for a plan, longer for the Docs writer.
+pub fn client(strict: bool, total: Duration) -> Result<reqwest::Client, ProviderError> {
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)

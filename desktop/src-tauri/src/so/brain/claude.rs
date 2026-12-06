@@ -2,7 +2,7 @@
 //! Claude provider. Fixed https base; the key goes in an `Authorization: Bearer` header, never the URL.
 
 use super::config::valid_model;
-use super::http::{client_for, into_body, send, TOTAL_TIMEOUT};
+use super::http::{client, into_body, send, TOTAL_TIMEOUT};
 use super::keys::ApiKey;
 use super::plan::schema_for;
 use super::provider::{BrainRequest, Provider, ProviderError, ProviderId, ReplyFormat, CLAUDE_API_VERSION};
@@ -88,13 +88,13 @@ impl Provider for ClaudeProvider {
                 total
             }
         };
-        let http = client_for(self.strict, total)?;
+        let http = client(self.strict, total)?;
         let call = http.post(format!("{}/v1/messages", self.base)).headers(Self::headers(secret)?).json(&body);
         extract(&into_body(ProviderId::Claude, send(call)?)?)
     }
 
     fn check_key(&self, secret: &ApiKey) -> Result<(), ProviderError> {
-        let http = client_for(self.strict, TOTAL_TIMEOUT)?;
+        let http = client(self.strict, TOTAL_TIMEOUT)?;
         let call = http.get(format!("{}/v1/models", self.base)).headers(Self::headers(secret)?);
         into_body(ProviderId::Claude, send(call)?).map(|_| ())
     }

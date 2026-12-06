@@ -4,10 +4,10 @@
 
 use super::executor::{Browser, ChromeFront, Effects, Executor, FrontError};
 use super::ops::WallClock;
-use super::paste::{FrontApp, PasteError, Paster};
+use super::paste::{FrontApp, KeyPoster, MacPaster};
 use super::test_browser::{self, BrowserId};
 use super::{register, EXEC};
-use crate::so::brain::draft::{DraftError, Writer};
+use crate::so::brain::draft::Writer;
 use crate::so::hotkey::SystemClock;
 use crate::so::link::commands::LinkState;
 use crate::so::link::protocol::Command;
@@ -18,9 +18,10 @@ use crate::so::rules::real::{EnigoMediaKeys, OpenLauncher, SystemCatalog};
 use crate::so::safety::activity::{Activity, Ev};
 use crate::so::safety::approval::{Desk, SwallowSet, APPROVAL};
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeZone, Utc};
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
+use objc2_app_kit::NSWorkspace;
 use tauri::{AppHandle, Manager};
 
 /// The real link: both calls go straight to `Link` (`request` blocks, so the executor runs on a plain thread).
@@ -101,25 +102,82 @@ impl WallClock for LocalWall {
     }
 }
 
-/// 7a stub effects: do nothing, fail closed. Replaced by the real writer, paster, front-app check, activity
-/// log and swallow set when the 7a increments wire them (increment 6).
+/// Cmd+V through Handy's `input::send_paste_ctrl_v` and the shared `EnigoState`. Enigo (the keyboard-event
+/// library) must run on the app's main thread on macOS, so the keys are sent there and we wait for the result
+/// (the same pattern as `EnigoMediaKeys`). A request that timed out is cancelled, so Cmd+V never fires after
+/// the panel already said the paste failed.
+pub struct EnigoPaste {
+    app: AppHandle,
+}
+
+/// Handy's own modifier hold for the paste chord.
+const PASTE_HOLD_MS: u64 = 100;
+const PASTE_KEYS_WAIT: Duration = Duration::from_secs(2);
+
+impl KeyPoster for EnigoPaste {
+    fn cmd_v(&self) -> Result<(), ()> {
+        if self.app.try_state::<EnigoState>().is_none() {
+            crate::commands::initialize_enigo(self.app.clone()).map_err(|_| ())?;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        let app = self.app.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
+        self.app
+            .run_on_main_thread(move || {
+                let result = (|| {
+                    if flag.load(Ordering::SeqCst) {
+                        return Err(());
+                    }
+                    let state = app.try_state::<EnigoState>().ok_or(())?;
+                    let mut enigo = state.0.lock().map_err(|_| ())?;
+                    crate::input::send_paste_ctrl_v(&mut enigo, PASTE_HOLD_MS).map_err(|_| ())
+                })();
+                let _ = tx.send(result);
+            })
+            .map_err(|_| ())?;
+        // The chord holds the modifier for PASTE_HOLD_MS on the main thread: allow for that.
+        match rx.recv_timeout(PASTE_KEYS_WAIT) {
+            Ok(result) => result,
+            Err(_) => {
+                cancelled.store(true, Ordering::SeqCst);
+                Err(())
+            }
+        }
+    }
+}
+
+/// True when the frontmost app (asked of `NSWorkspace`) is the browser: its bundle ID is one of `accept`. A
+/// blocked browser has an empty ID and never matches.
+pub struct ChromeFrontApp {
+    accept: Vec<String>,
+}
+
+impl ChromeFrontApp {
+    pub fn new(browser: &BrowserId) -> Self {
+        let mut accept = vec![browser.bundle_id.clone()];
+        // A test browser runs as Chrome for Testing (see `ChromeOpener`).
+        if browser.path.is_some() {
+            accept.push(CFT_BUNDLE_ID.to_string());
+        }
+        accept.retain(|id| !id.is_empty());
+        ChromeFrontApp { accept }
+    }
+}
+
+impl FrontApp for ChromeFrontApp {
+    fn is_chrome(&self) -> bool {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .and_then(|a| a.bundleIdentifier())
+            .is_some_and(|b| self.accept.iter().any(|id| *id == b.to_string()))
+    }
+}
+
+/// Still inert in 7a increment 4: the activity log and the swallow set arrive with increment 6 (the desk then
+/// also gets its real `busy`). They fail closed: an approval parks and simply expires.
 struct Inert;
 
-impl Writer for Inert {
-    fn draft(&self, _topic: &str, _words: u16) -> Result<String, DraftError> {
-        Err(DraftError::Failed)
-    }
-}
-impl Paster for Inert {
-    fn paste(&self, _text: &str, _ready: &dyn Fn() -> Result<(), PasteError>, _stop: &AtomicBool) -> Result<(), PasteError> {
-        Err(PasteError::Keys)
-    }
-}
-impl FrontApp for Inert {
-    fn is_chrome(&self) -> bool {
-        false
-    }
-}
 impl Activity for Inert {
     fn record(&self, _ev: Ev, _task: u32, _act: u8, _op: u8, _res: u8) {}
 }
@@ -130,11 +188,17 @@ impl SwallowSet for Inert {
 
 /// Builds the one executor with the real effects and registers it so quitting can stop its task.
 /// `None` if the link was not set up (the app then keeps step 4's behaviour).
-pub fn build(app: &AppHandle, browser: BrowserId) -> Option<Arc<Executor>> {
+pub fn build(app: &AppHandle, browser: BrowserId, writer: Arc<dyn Writer>) -> Option<Arc<Executor>> {
     let link = app.try_state::<Arc<Link>>()?.inner().clone();
     let apps = catalog(&browser);
     let clock = Arc::new(SystemClock);
     let desk = Desk::new(APPROVAL, clock.clone(), Arc::new(Inert), Arc::new(Inert), Arc::new(|| false));
+    let front = Arc::new(ChromeFrontApp::new(&browser));
+    let paster = Arc::new(MacPaster {
+        board: None,
+        keys: Arc::new(EnigoPaste { app: app.clone() }),
+        sleep: Arc::new(std::thread::sleep),
+    });
     let fx = Effects {
         browser: Arc::new(LinkBrowser(link)),
         chrome: Arc::new(ChromeOpener { browser }),
@@ -144,9 +208,9 @@ pub fn build(app: &AppHandle, browser: BrowserId) -> Option<Arc<Executor>> {
         wall: Arc::new(LocalWall),
         clock,
         sleep: Arc::new(std::thread::sleep),
-        writer: Arc::new(Inert),
-        paster: Arc::new(Inert),
-        front: Arc::new(Inert),
+        writer,
+        paster,
+        front,
         log: Arc::new(Inert),
         desk,
     };
