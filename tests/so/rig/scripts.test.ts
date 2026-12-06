@@ -54,11 +54,21 @@ describe("browser.sh (R1)", () => {
     expect(c).toContain('mkdir -p "$1"; chmod 700 "$1"');
     expect(c).toContain("com.sritamnanda.smoothoperator.testbrowser");
   });
-  it("wrapper flags: private profile, extension from a file, debug port 0 only while a rig run is marked", () => {
+  it("wrapper flags: private profile, extension always loaded, debug port 0 only while a rig run is marked", () => {
     expect(c).toContain('--user-data-dir="\\$RIG/profile"');
-    expect(c).toContain("--load-extension=");
+    expect(c).toContain('EXT_DEFAULT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/chrome-extension"');
+    expect(c).toMatch(/^FLAGS\+=\(--load-extension="\\\$EXT"\)$/m);
+    expect((c.match(/--load-extension/g) ?? []).length).toBe(1);
     expect(c).toMatch(/if \[ -f "\\\$RIG\/rig-run" \]; then FLAGS\+=\(--remote-debugging-port=0\)/);
     expect((c.match(/--remote-debugging-port/g) ?? []).length).toBe(1);
+  });
+  it("signs the wrapper with the SO Debug cert only, never ad-hoc, and checks the authority", () => {
+    expect(c).toContain('CERT="SO Debug"');
+    expect(c).toContain('codesign --force --sign "$CERT" "$APP"');
+    expect(c).not.toMatch(/--sign -|--sign "(?!\$CERT)/);
+    expect(c).not.toMatch(/CERT=\$\{|Smooth Operator Self-Signed/);
+    expect(c).toContain("^Authority=$CERT");
+    for (const bad of ["xattr", "spctl", "add-trusted-cert", "security import", "sudo"]) expect(c.includes(bad), bad).toBe(false);
   });
   it("reads the port from DevToolsActivePort and quits by CfT bundle id only", () => {
     expect(c).toContain("DevToolsActivePort");

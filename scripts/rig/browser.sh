@@ -7,7 +7,9 @@
 #   port   print the DevTools port of the running test browser (from DevToolsActivePort)
 #   quit   quit the test browser by bundle id (never touches real Chrome)
 # The wrapper adds --remote-debugging-port=0 ONLY while the file ~/so-rig/rig-run exists (run.sh creates and
-# removes it), and loads the extension folder named on the single line of ~/so-rig/ext-dir.
+# removes it), and ALWAYS loads the extension: this repo's chrome-extension/, or the folder named on the single line
+# of ~/so-rig/ext-dir when run.sh wrote one. The wrapper is signed with the local "SO Debug" cert (never the release
+# cert), so a one-time "Open Anyway" approval survives rebuilds.
 set -euo pipefail
 
 # ---- PIN THESE TWO BEFORE THE FIRST BUILD (founder-approved pins, plan Q3). The script refuses to run with
@@ -22,6 +24,8 @@ PROFILE="$RIG/profile"
 CFT_DIR="$RIG/cft"
 WRAPPER_ID="com.sritamnanda.smoothoperator.testbrowser"
 CFT_ID="com.google.chrome.for.testing"
+CERT="SO Debug"
+EXT_DEFAULT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/chrome-extension"
 CFT_URL="https://storage.googleapis.com/chrome-for-testing-public/$CFT_VERSION/mac-arm64/chrome-mac-arm64.zip"
 
 private_dir() { mkdir -p "$1"; chmod 700 "$1"; }
@@ -35,6 +39,9 @@ check_pins() {
 
 build() {
   check_pins
+  [ -f "$EXT_DEFAULT/manifest.json" ] || { echo "browser.sh: no extension at $EXT_DEFAULT" >&2; exit 2; }
+  security find-identity -p codesigning 2>/dev/null | grep -q "\"$CERT\"" \
+    || { echo "browser.sh: no \"$CERT\" code-signing cert; make it first (see build-debug.sh). Nothing built." >&2; exit 3; }
   umask 077
   private_dir "$RIG"; private_dir "$PROFILE"; private_dir "$RIG/shots"
   local zip="$CFT_DIR/cft-$CFT_VERSION.zip" bin
@@ -62,17 +69,21 @@ build() {
 <key>LSUIElement</key><false/>
 </dict></plist>
 PLIST
-  # Launch script: flags are fixed here; only the extension folder and the debug-port switch come from files.
+  # Launch script: flags are fixed here; only an extension-folder override and the debug-port switch come from files.
   cat > "$APP/Contents/MacOS/so-test-browser" <<LAUNCH
 #!/bin/bash
 RIG="$RIG"
 FLAGS=(--user-data-dir="\$RIG/profile" --no-first-run --no-default-browser-check)
-if [ -f "\$RIG/ext-dir" ]; then FLAGS+=(--load-extension="\$(head -n 1 "\$RIG/ext-dir")"); fi
+EXT="$EXT_DEFAULT"
+if [ -f "\$RIG/ext-dir" ]; then EXT="\$(head -n 1 "\$RIG/ext-dir")"; fi
+FLAGS+=(--load-extension="\$EXT")
 if [ -f "\$RIG/rig-run" ]; then FLAGS+=(--remote-debugging-port=0); fi
 exec "$bin" "\${FLAGS[@]}" "\$@"
 LAUNCH
   chmod 755 "$APP/Contents/MacOS/so-test-browser"
-  codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "browser.sh: ad-hoc codesign of the wrapper failed (continuing)" >&2
+  codesign --force --sign "$CERT" "$APP"
+  local info; info=$(codesign -dvv "$APP" 2>&1)
+  grep -q "^Authority=$CERT\$" <<<"$info" || { echo "browser.sh: wrapper is not signed by $CERT" >&2; exit 1; }
   echo "built $APP (CfT $CFT_VERSION)"
 }
 

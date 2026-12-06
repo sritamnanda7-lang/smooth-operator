@@ -5,7 +5,7 @@ Runs the scriptable manual rows on a Mac with a test browser and a test Google a
 
 | File | Plan | What |
 |---|---|---|
-| `browser.sh` | R1 | builds `~/so-rig/SO Test Browser.app` (Chrome for Testing). **Pin `CFT_VERSION` and `CFT_SHA256` at its top first.** |
+| `browser.sh` | R1 | builds `~/so-rig/SO Test Browser.app` (Chrome for Testing, always loads `chrome-extension/`, signed with the local "SO Debug" cert). **Pin `CFT_VERSION` and `CFT_SHA256` at its top first.** |
 | `build-debug.sh` | R8 | builds + signs `SO Debug.app` with the local "SO Debug" cert (prints how to make it if missing) |
 | `run.sh` | R3 | preflight, launch, typed phrases, process watch, quit/front by bundle id. No approval path |
 | `macstate.js`, `lib/macstate.mjs` | R5 | frontmost app, cursor, clipboard change count + digest (never text) |
