@@ -195,6 +195,8 @@ pub fn on_menu(app: &AppHandle, id: &str) {
 
 // Wired into the tray in 7a increment 6; until then these references keep them compiled without an allow.
 const _: () = {
+    let _ = FileActivity::new;
+    let _ = prune;
     let _ = clear_menu_item;
     let _ = on_menu;
     let _ = activity_dir;

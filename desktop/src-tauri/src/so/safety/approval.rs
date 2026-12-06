@@ -439,6 +439,12 @@ impl Desk {
     pub fn parked(&self) -> Option<(ApprovalId, Parked)> {
         self.lock().pending.as_ref().map(|p| (p.id, p.parked.clone()))
     }
+
+    /// An approval is pending and its review is on screen.
+    pub fn review_up(&self) -> bool {
+        let st = self.lock();
+        st.pending.as_ref().is_some_and(|p| st.visible == Some(p.id))
+    }
 }
 
 const REVIEW_MAX_CHARS: usize = 16_000;
@@ -480,3 +486,13 @@ pub fn review_view(p: &Parked, hotkey: HotkeyChoice) -> ReviewView {
     };
     ReviewView { title, body: body.chars().take(REVIEW_MAX_CHARS).collect(), keys }
 }
+
+// `hidden` and `expire_due` are called by the panel side and tests, `id` and `parked` by tests (the app wires the
+// panel in 7a increment 6). These references keep them compiled without a dead-code warning or an allow.
+const _: () = {
+    let _ = Desk::new;
+    let _ = Desk::hidden;
+    let _ = Desk::expire_due;
+    let _ = Grant::id;
+    let _ = Grant::parked;
+};

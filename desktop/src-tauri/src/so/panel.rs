@@ -230,10 +230,10 @@ impl TaggedPanel {
 }
 
 /// A fresh owner id for `TaggedPanel` (each talk, injected transcript, resume and review re-show takes
-/// one; the newest owner wins). Stub: not wired yet.
-#[allow(dead_code)] // 7a stub: used when wired
+/// one; the newest owner wins). Ids only ever go up, also across threads.
 pub fn next_owner() -> u64 {
-    todo!("7a stub")
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 /// Panel page navigation rule: own page only. Dev server URL only when `debug` is true.

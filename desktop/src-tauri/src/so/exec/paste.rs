@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: FSL-1.1-MIT
 //! Step 7a: paste text into the front Chrome tab and give the user's clipboard back. Snapshot, write,
-//! `ready()`, re-check, Cmd+V, settle, restore. 7a stub: bodies are `todo!()`.
+//! `ready()`, re-check, Cmd+V, settle, restore. 7a stub: `MacPaster` fails closed until increment 4.
 
 #![allow(dead_code)] // 7a stub: wired in later increments; remove when implemented
 
@@ -45,7 +45,8 @@ pub struct MacPaster {
 }
 
 impl Paster for MacPaster {
+    /// Interim (7a increment 4 writes the real one): fails closed, nothing is copied or pasted.
     fn paste(&self, _text: &str, _ready: &dyn Fn() -> Result<(), PasteError>, _stop: &AtomicBool) -> Result<(), PasteError> {
-        todo!("7a stub")
+        Err(PasteError::Keys)
     }
 }

@@ -55,7 +55,6 @@ pub trait PlanRunner: Send + Sync {
     fn run_plan(&self, steps: &[Step], show: &dyn Fn(Vec<Line>)) -> u64;
     /// 7a: runs the rest of a parked task after an approval. `Err(grant)` = not run (another task is
     /// running); the caller restores the grant. Default: not supported.
-    #[allow(dead_code)] // 7a stub: used when wired
     fn resume_plan(&self, g: Grant, _show: &dyn Fn(Vec<Line>)) -> Result<u64, Grant> {
         Err(g)
     }
