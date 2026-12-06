@@ -7,6 +7,7 @@ use super::ops::WallClock;
 use super::paste::{FrontApp, KeyPoster, MacPaster};
 use super::test_browser::{self, BrowserId};
 use super::{register, EXEC};
+use crate::input::EnigoState;
 use crate::so::brain::draft::Writer;
 use crate::so::hotkey::SystemClock;
 use crate::so::link::commands::LinkState;
