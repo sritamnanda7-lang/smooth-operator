@@ -284,7 +284,7 @@ fn text_arg(args: &Map<String, Value>, key: &str, max: usize) -> Result<String, 
 
 /// Control (Cc) or invisible format/separator (Cf, Zl, Zp) characters: bidi overrides, zero-width, U+2028/2029.
 /// A fixed list of the Cf/Zl/Zp characters in common use (not the whole Unicode table).
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')

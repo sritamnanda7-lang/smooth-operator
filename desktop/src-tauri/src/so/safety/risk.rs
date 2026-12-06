@@ -43,6 +43,23 @@ pub fn op_risk(op: OpKind, a: &Action) -> Risk {
     }
 }
 
+/// Fixed integer per op for the activity log and the exec metric (never changes meaning once shipped; 7 is retired).
+pub fn op_code(op: OpKind) -> u8 {
+    match op {
+        OpKind::AppOpen => 1,
+        OpKind::AppSwitch => 2,
+        OpKind::MediaKey => 3,
+        OpKind::YoutubePlay => 4,
+        OpKind::DocsOpen => 5,
+        OpKind::DocsPaste => 6,
+        OpKind::CalendarOpen => 7,
+        OpKind::CalendarSave => 8,
+        OpKind::OpenUrl => 9,
+        OpKind::WebSearch => 10,
+        OpKind::DocsDraft => 11,
+    }
+}
+
 /// Risk comes from the action kind (and guests) only; never from text the model wrote: the highest
 /// `op_risk` over the action's ops (Blocked > Approve > Safe).
 pub fn risk_of(a: &Action) -> Risk {

@@ -156,7 +156,10 @@ impl Res {
             Res::Refused => 46,
             Res::Stopped => 47,
             Res::Deadline => 48,
-            Res::Draft(_) | Res::Paste(_) | Res::Skipped | Res::Awaiting => todo!("7a stub"),
+            Res::Draft(e) => 50 + *e as u8,
+            Res::Paste(e) => 60 + *e as u8,
+            Res::Skipped => 70,
+            Res::Awaiting => 71,
         }
     }
     /// True: Done, Ext(Playing | Ad | Paused | EditorOpen | Saved), Awaiting.
