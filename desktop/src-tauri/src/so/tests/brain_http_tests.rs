@@ -7,7 +7,7 @@ use crate::so::brain::claude::{ClaudeProvider, CLAUDE_MAX_TOKENS};
 use crate::so::brain::gemini::{GeminiProvider, GEMINI_MAX_OUTPUT_TOKENS};
 use crate::so::brain::http::{map_status, read_capped, with_retry, RetryPolicy, CONNECT_TIMEOUT, MAX_BODY, RETRY, TOTAL_TIMEOUT};
 use crate::so::brain::plan::schema_for;
-use crate::so::brain::provider::{BrainRequest, Provider, ProviderError, ProviderId, CLAUDE_API_VERSION};
+use crate::so::brain::provider::{BrainRequest, Provider, ProviderError, ProviderId, ReplyFormat, CLAUDE_API_VERSION};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -20,7 +20,7 @@ fn block<F: std::future::Future>(f: F) -> F::Output {
     tauri::async_runtime::block_on(f)
 }
 fn request() -> BrainRequest {
-    BrainRequest { system: "SYS-PROMPT", user: "<command>open youtube</command>".to_string() }
+    BrainRequest { system: "SYS-PROMPT", user: "<command>open youtube</command>".to_string(), format: ReplyFormat::Plan }
 }
 fn gem_ok(text: &str) -> String {
     json!({"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}, "finishReason": "STOP"}]}).to_string()

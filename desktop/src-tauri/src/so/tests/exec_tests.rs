@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: FSL-1.1-MIT
-//! Step 6 X1-X24 (+ `result_text`/`Res` unit tests): the executor with fakes. A scripted browser, a scripted
+//! Step 6 X1-X24 (+ `result_text`/`Res` unit tests) migrated to the 7a shapes: the executor with fakes.
+//! 7a changes (each marked "7a:" where a test changed): `StepResult` is `{op, res}`; a Docs step drafts and parks, and
+//! `docs_open` runs only after the approval; Calendar is one `cal_save` op (no `cal_open`), not idempotent.
+//! The step-6 text of the same. A scripted browser, a scripted
 //! Chrome-to-front, the step-3 fakes, a test clock and a recording sleep that advances the clock (nothing
 //! really sleeps). X16 runs in a child process (one logger per process, see `rules_support::run_isolated`).
 use super::exec_support::*;
 use super::rules_support::{captured, in_child, install_capture, run_isolated, wait};
 use crate::so::brain::plan::{step_line, Action, MediaArg, OpKind, Risk, Step};
-use crate::so::exec::{result_text, ExecConfig, Res, StepResult, Tail, RESULT_SECS};
+use crate::so::exec::executor::TaskReport;
+use crate::so::exec::{result_text, ExecConfig, Res, StepResult, RESULT_SECS};
 use crate::so::link::commands::LinkState;
 use crate::so::link::protocol::{Command, ResultCode};
 use crate::so::link::server::LinkError;
 use crate::so::link::PORT_BUSY_TEXT;
+use crate::so::brain::draft::DraftError;
+use crate::so::exec::paste::PasteError;
 use crate::so::rules::phrase::MediaKey;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -23,21 +29,35 @@ fn texts(r: &Rig, steps: &[Step]) -> Vec<String> {
 fn first_pos(log: &[String], what: &str) -> usize {
     log.iter().position(|l| l == what).unwrap_or_else(|| panic!("{what} never happened: {log:?}"))
 }
-fn sr(first: OpKind, res: Res, tail: Tail) -> StepResult {
-    StepResult { first, res, tail }
+fn sr(op: OpKind, res: Res) -> StepResult {
+    StepResult { op, res }
+}
+/// 7a: a Docs step is parked first. Runs it to the approval, scripts the link answers for the rest, approves
+/// (hotkey+Enter after the re-arm) and resumes: the report of the resumed part.
+fn docs_approved(r: &Rig, answers: Vec<Answer>) -> TaskReport {
+    let rep = r.run(&[docs("t")]);
+    assert!(rep.awaiting.is_some(), "the Docs step parks before any docs_open");
+    assert!(r.browser.cmds().is_empty(), "nothing is sent before the approval");
+    r.browser.script(answers);
+    r.approve_and_resume()
+}
+fn count_cmd(r: &Rig, c: &Command) -> usize {
+    r.browser.cmds().iter().filter(|x| *x == c).count()
 }
 use ResultCode::*;
 
 // ---------- Res and result_text (pure) ----------
 #[test]
-fn res_ok_is_true_only_for_done_playing_ad_paused_editor_open() {
-    for r in [Res::Done, Res::Ext(Playing), Res::Ext(Ad), Res::Ext(Paused), Res::Ext(EditorOpen)] {
+fn res_ok_is_true_only_for_done_playing_ad_paused_editor_open_saved_awaiting() {
+    // 7a: ok() adds Ext(Saved) and Awaiting.
+    for r in [Res::Done, Res::Ext(Playing), Res::Ext(Ad), Res::Ext(Paused), Res::Ext(EditorOpen), Res::Ext(Saved), Res::Awaiting] {
         assert!(r.ok(), "{r:?}");
     }
     for r in [
         Res::Ext(NoVideo), Res::Ext(NeedsLogin), Res::Ext(Consent), Res::Ext(NoAccess), Res::Ext(Timeout), Res::Ext(BadCmd), Res::Ext(Busy), Res::Ext(Unsafe),
         Res::Ext(Cancelled), Res::Ext(Error), Res::ChromeMissing, Res::NotPaired, Res::NotConnected, Res::PortBusy, Res::KeychainError, Res::LinkTimeout, Res::Lost, Res::BadResult,
         Res::TooLong, Res::PastTime, Res::NoSuchTime, Res::TooFar, Res::AppNotFound, Res::AppAmbiguous, Res::Failed, Res::NotYet, Res::Refused, Res::Stopped, Res::Deadline,
+        Res::Ext(NotFront), Res::Skipped, Res::Draft(DraftError::Failed), Res::Paste(PasteError::Keys),
     ] {
         assert!(!r.ok(), "{r:?}");
     }
@@ -50,6 +70,7 @@ fn res_codes_are_distinct_integers_for_the_log() {
         Res::NoSuchTime, Res::TooFar, Res::AppNotFound, Res::AppAmbiguous, Res::Failed, Res::NotYet, Res::Refused, Res::Stopped, Res::Deadline,
         Res::Ext(Playing), Res::Ext(Ad), Res::Ext(Paused), Res::Ext(NoVideo), Res::Ext(EditorOpen), Res::Ext(NeedsLogin), Res::Ext(Consent), Res::Ext(NoAccess),
         Res::Ext(Timeout), Res::Ext(BadCmd), Res::Ext(Busy), Res::Ext(Unsafe), Res::Ext(Cancelled), Res::Ext(Error),
+        Res::Ext(Saved), Res::Ext(NotFront), Res::Skipped, Res::Awaiting,
     ];
     let mut seen = std::collections::HashSet::new();
     for r in all {
@@ -59,34 +80,33 @@ fn res_codes_are_distinct_integers_for_the_log() {
 
 #[test]
 fn result_text_has_the_fixed_texts() {
-    let t = |res, first, tail, guests| result_text(&sr(first, res, tail), guests);
+    let t = |res, op, _tail: (), guests| result_text(&sr(op, res), guests);
     use OpKind::*;
-    assert_eq!(t(Res::Ext(Playing), YoutubePlay, Tail::None, false), YT_PLAYING);
-    assert_eq!(t(Res::Ext(Ad), YoutubePlay, Tail::None, false), "An ad is playing; your video starts after it");
-    assert_eq!(t(Res::Ext(Paused), YoutubePlay, Tail::None, false), "Video opened but paused: press play in Chrome");
-    assert_eq!(t(Res::Ext(NoVideo), YoutubePlay, Tail::None, false), NO_VIDEO_TEXT);
-    assert_eq!(t(Res::Ext(EditorOpen), DocsOpen, Tail::NeedsOk, false), DOCS_TEXT);
-    assert_eq!(t(Res::Ext(EditorOpen), CalendarOpen, Tail::Deferred, false), CAL_TEXT);
-    let guests = t(Res::Ext(EditorOpen), CalendarOpen, Tail::NeedsOk, true);
-    assert!(guests.starts_with(CAL_TEXT) && guests.ends_with(GUESTS_SENTENCE), "{guests}");
-    assert_eq!(t(Res::Ext(NeedsLogin), YoutubePlay, Tail::None, false), LOGIN_TEXT);
-    assert_eq!(t(Res::Ext(Consent), YoutubePlay, Tail::None, false), LOGIN_TEXT);
-    assert_eq!(t(Res::Ext(NoAccess), YoutubePlay, Tail::None, false), NO_ACCESS_TEXT);
-    assert_eq!(t(Res::Ext(Timeout), YoutubePlay, Tail::None, false), TIMEOUT_TEXT);
-    assert!(t(Res::NotYet, OpenUrl, Tail::None, false).starts_with("Not available yet"));
-    assert_eq!(t(Res::Refused, YoutubePlay, Tail::None, false), BLOCKED_TEXT);
-    assert_eq!(t(Res::ChromeMissing, YoutubePlay, Tail::None, false), CHROME_MISSING_TEXT);
-    assert_eq!(t(Res::NotPaired, YoutubePlay, Tail::None, false), PAIR_TEXT);
-    assert_eq!(t(Res::NotConnected, YoutubePlay, Tail::None, false), NOT_CONNECTED_TEXT);
-    assert_eq!(t(Res::PortBusy, YoutubePlay, Tail::None, false), PORT_BUSY_TEXT);
-    assert_eq!(t(Res::KeychainError, YoutubePlay, Tail::None, false), KEYCHAIN_TEXT);
-    assert_eq!(t(Res::PastTime, CalendarOpen, Tail::None, false), "That time has already passed");
-    assert_eq!(t(Res::NoSuchTime, CalendarOpen, Tail::None, false), "That time doesn't exist (clock change)");
-    assert_eq!(t(Res::TooFar, CalendarOpen, Tail::None, false), "That date is too far ahead");
-    assert_eq!(t(Res::Stopped, YoutubePlay, Tail::None, false), STOPPED_TEXT);
-    assert_eq!(t(Res::Deadline, YoutubePlay, Tail::None, false), DEADLINE_TEXT);
+    assert_eq!(t(Res::Ext(Playing), YoutubePlay, (), false), YT_PLAYING);
+    assert_eq!(t(Res::Ext(Ad), YoutubePlay, (), false), "An ad is playing; your video starts after it");
+    assert_eq!(t(Res::Ext(Paused), YoutubePlay, (), false), "Video opened but paused: press play in Chrome");
+    assert_eq!(t(Res::Ext(NoVideo), YoutubePlay, (), false), NO_VIDEO_TEXT);
+    // 7a: the step-6 "Blank Google Doc opened" / "Event filled in, not saved" texts are gone; Calendar saves.
+    assert_eq!(t(Res::Ext(Saved), CalendarSave, (), false), CAL_SAVED_TEXT);
+    assert_eq!(t(Res::Ext(Saved), CalendarSave, (), true), CAL_INVITED_TEXT);
+    assert_eq!(t(Res::Ext(NeedsLogin), YoutubePlay, (), false), LOGIN_TEXT);
+    assert_eq!(t(Res::Ext(Consent), YoutubePlay, (), false), LOGIN_TEXT);
+    assert_eq!(t(Res::Ext(NoAccess), YoutubePlay, (), false), NO_ACCESS_TEXT);
+    assert_eq!(t(Res::Ext(Timeout), YoutubePlay, (), false), TIMEOUT_TEXT);
+    assert!(t(Res::NotYet, OpenUrl, (), false).starts_with("Not available yet"));
+    assert_eq!(t(Res::Refused, YoutubePlay, (), false), BLOCKED_TEXT);
+    assert_eq!(t(Res::ChromeMissing, YoutubePlay, (), false), CHROME_MISSING_TEXT);
+    assert_eq!(t(Res::NotPaired, YoutubePlay, (), false), PAIR_TEXT);
+    assert_eq!(t(Res::NotConnected, YoutubePlay, (), false), NOT_CONNECTED_TEXT);
+    assert_eq!(t(Res::PortBusy, YoutubePlay, (), false), PORT_BUSY_TEXT);
+    assert_eq!(t(Res::KeychainError, YoutubePlay, (), false), KEYCHAIN_TEXT);
+    assert_eq!(t(Res::PastTime, CalendarSave, (), false), "That time has already passed");
+    assert_eq!(t(Res::NoSuchTime, CalendarSave, (), false), "That time doesn't exist (clock change)");
+    assert_eq!(t(Res::TooFar, CalendarSave, (), false), "That date is too far ahead");
+    assert_eq!(t(Res::Stopped, YoutubePlay, (), false), STOPPED_TEXT);
+    assert_eq!(t(Res::Deadline, YoutubePlay, (), false), DEADLINE_TEXT);
     for other in [Res::Failed, Res::Lost, Res::LinkTimeout, Res::BadResult, Res::TooLong, Res::Ext(Error), Res::Ext(BadCmd), Res::Ext(Unsafe)] {
-        assert_eq!(t(other, YoutubePlay, Tail::None, false), FAILED_TEXT, "{other:?}");
+        assert_eq!(t(other, YoutubePlay, (), false), FAILED_TEXT, "{other:?}");
     }
 }
 
@@ -113,7 +133,7 @@ fn x1_the_task_report_of_a_playing_step() {
     let r = Rig::new();
     r.browser.script(vec![ok(Playing)]);
     let rep = r.run(&[yt("Blinding Lights")]);
-    assert_eq!(rep.steps, vec![sr(OpKind::YoutubePlay, Res::Ext(Playing), Tail::None)]);
+    assert_eq!(rep.steps, vec![sr(OpKind::YoutubePlay, Res::Ext(Playing))]);
     assert_eq!((rep.not_run, rep.retries, rep.busy), (0, 0, false));
     assert!(!r.exec.busy(), "the task is over");
 }
@@ -122,16 +142,16 @@ fn x1_the_task_report_of_a_playing_step() {
 #[test]
 fn x2_youtube_then_calendar_makes_two_requests_in_order_and_fronts_once() {
     let r = Rig::new();
-    r.browser.script(vec![ok(Playing), ok(EditorOpen)]);
+    r.browser.script(vec![ok(Playing), ok(Saved)]);
     let steps = [yt("Blinding Lights"), cal("Review", &[])];
     let (_, shown) = r.plan(&steps);
     let cmds = r.browser.cmds();
     assert_eq!(cmds.len(), 2);
     assert!(matches!(&cmds[0], Command::YtPlay { .. }));
-    let want = crate::so::exec::ops::command_for(OpKind::CalendarOpen, &steps[1].action, r.wall.as_ref()).unwrap();
-    assert_eq!(cmds[1], want);
+    // 7a: Calendar is one `cal_save` (no `cal_open`); no guests means no approval.
+    assert!(matches!(&cmds[1], Command::CalSave { .. }), "{:?}", cmds[1]);
     assert_eq!(r.chrome.fronts(), 1);
-    assert_eq!(last_body(&shown), vec![line(1, YT_PLAYING), line(2, CAL_TEXT)]);
+    assert_eq!(last_body(&shown), vec![line(1, YT_PLAYING), line(2, CAL_SAVED_TEXT)]);
     assert!(all_lines(&shown).contains(&format!("Working (step 2 of 2): {}", step_line(&steps[1].action))));
 }
 
@@ -155,44 +175,44 @@ fn x3_no_video_stops_the_chain_and_counts_what_was_not_run() {
 }
 
 // ---------- X4 ----------
+// 7a: the Docs step drafts and parks. Nothing is opened or pasted before the approval and the chain waits.
 #[test]
-fn x4_docs_opens_a_blank_doc_with_the_page_wait_and_the_next_step_waits_for_approval() {
+fn x4_docs_drafts_then_parks_and_the_next_step_waits_for_approval() {
     let r = Rig::new();
-    r.browser.script(vec![ok(EditorOpen)]);
     let steps = [docs("WWII"), media(MediaArg::Next)];
     let (_, shown) = r.plan(&steps);
-    assert_eq!(r.browser.reqs(), vec![(Command::DocsOpen, PAGE_WAIT)]);
-    assert_eq!(last_body(&shown), vec![line(1, DOCS_TEXT), "Not run: 1 more step".to_string()]);
+    assert!(r.browser.reqs().is_empty(), "no docs_open before the approval");
+    assert_eq!(r.writer.calls(), vec![("WWII".to_string(), 300)]);
     assert!(r.media.presses().is_empty(), "the chain waits at its risky step");
+    assert!(!shown.is_empty());
     let r2 = Rig::new();
-    r2.browser.script(vec![ok(EditorOpen)]);
     let rep = r2.run(&steps);
-    assert_eq!(rep.steps, vec![sr(OpKind::DocsOpen, Res::Ext(EditorOpen), Tail::NeedsOk)]);
-    assert_eq!(rep.not_run, 1);
+    assert!(rep.awaiting.is_some());
+    assert!(!r2.exec.busy(), "the executor is free while the approval waits");
+    assert!(r2.desk.parked().is_some());
 }
 
 // ---------- X5 ----------
+// 7a: guests are in the frozen URL (`add=`), but only after the approval; Save is clicked by the extension, not by us.
 #[test]
-fn x5_calendar_with_guests_leaves_them_out_of_the_url_and_waits_for_approval() {
+fn x5_calendar_with_guests_parks_and_after_the_approval_saves_with_the_guests_in_the_url() {
     let r = Rig::new();
-    r.browser.script(vec![ok(EditorOpen)]);
     let steps = [cal("Sync", &["a@b.co", "c@d.co"]), media(MediaArg::Next)];
-    let (_, shown) = r.plan(&steps);
-    match &r.browser.cmds()[..] {
-        [Command::CalOpen { url }] => {
-            let lower = url.to_lowercase();
-            assert!(!lower.contains("add=") && !lower.contains("a@b.co") && !lower.contains("a%40b.co"), "{url}");
-        }
-        other => panic!("one CalOpen expected: {other:?}"),
-    }
-    let body = last_body(&shown);
-    assert_eq!(body.len(), 2, "{body:?}");
-    assert!(body[0].starts_with("1. ") && body[0].contains(CAL_TEXT) && body[0].ends_with(GUESTS_SENTENCE), "{}", body[0]);
-    assert_eq!(body[1], "Not run: 1 more step");
+    let rep = r.run(&steps);
+    assert!(rep.awaiting.is_some());
+    assert!(r.browser.cmds().is_empty(), "no cal_save before the approval");
     assert!(r.media.presses().is_empty());
-    let r2 = Rig::new();
-    r2.browser.script(vec![ok(EditorOpen)]);
-    assert_eq!(r2.run(&steps).steps, vec![sr(OpKind::CalendarOpen, Res::Ext(EditorOpen), Tail::NeedsOk)]);
+    r.browser.script(vec![ok(Saved)]);
+    r.approve_and_resume();
+    match &r.browser.cmds()[..] {
+        [Command::CalSave { url }] => {
+            let u = tauri::Url::parse(url).expect("a URL");
+            let add = u.query_pairs().find(|(k, _)| k == "add").map(|(_, v)| v.to_string());
+            assert_eq!(add.as_deref(), Some("a@b.co,c@d.co"), "{url}");
+        }
+        other => panic!("one CalSave expected: {other:?}"),
+    }
+    assert_eq!(r.media.presses(), vec![MediaKey::Next], "the next step runs after the approved one");
 }
 
 // ---------- X6 ----------
@@ -271,7 +291,7 @@ fn x6_a_keychain_error_stops_the_step_with_its_text_and_never_touches_chrome() {
     assert_eq!(r.slept_total(), Duration::ZERO, "no retry pause, no link wait");
     let r2 = Rig::new();
     r2.browser.fixed(LinkState::KeychainError);
-    let rep = r2.run(&[docs("t")]);
+    let rep = r2.run(&[cal("t", &[])]);
     assert_eq!((rep.steps[0].res, rep.retries), (Res::KeychainError, 0));
     assert_eq!(r2.chrome.fronts(), 0);
     assert!(r2.browser.reqs().is_empty());
@@ -300,7 +320,7 @@ fn x8_busy_busy_playing_is_ok_with_two_retries() {
     let r = Rig::new();
     r.browser.script(vec![ok(Busy), ok(Busy), ok(Playing)]);
     let rep = r.run(&[yt("a b")]);
-    assert_eq!(rep.steps, vec![sr(OpKind::YoutubePlay, Res::Ext(Playing), Tail::None)]);
+    assert_eq!(rep.steps, vec![sr(OpKind::YoutubePlay, Res::Ext(Playing))]);
     assert_eq!(rep.retries, 2);
     assert_eq!(r.browser.reqs().len(), 3);
 }
@@ -317,14 +337,27 @@ fn x8_youtube_retries_on_ext_error_timeout_and_on_link_not_connected_busy_timeou
     }
 }
 
+// 7a: CalendarSave is NOT idempotent (it may already have saved): retry only when nothing was sent or the extension said busy.
 #[test]
-fn x8_calendar_is_idempotent_too_and_retries_like_youtube() {
-    for first in [ok(Timeout), ok(Busy), ok(Error), err(LinkError::Timeout), err(LinkError::Lost)] {
+fn x8_calendar_save_retries_only_when_not_sent_or_busy() {
+    for first in [ok(Busy), err(LinkError::NotConnected), err(LinkError::Busy)] {
         let r = Rig::new();
-        r.browser.script(vec![first, ok(EditorOpen)]);
+        r.browser.script(vec![first, ok(Saved)]);
         let rep = r.run(&[cal("Review", &[])]);
-        assert_eq!(rep.steps[0].res, Res::Ext(EditorOpen));
+        assert_eq!(rep.steps[0].res, Res::Ext(Saved));
         assert_eq!(r.browser.reqs().len(), 2);
+    }
+}
+
+#[test]
+fn x8_calendar_save_is_never_resent_after_it_may_have_saved() {
+    for first in [ok(Timeout), ok(Error), err(LinkError::Timeout), err(LinkError::Lost)] {
+        let r = Rig::new();
+        r.browser.script(vec![first, ok(Saved)]);
+        let rep = r.run(&[cal("Review", &[])]);
+        assert_eq!(r.browser.reqs().len(), 1, "a second cal_save could save a second event: {first:?}");
+        assert_ne!(rep.steps[0].res, Res::Ext(Saved));
+        assert_eq!(rep.retries, 0);
     }
 }
 
@@ -353,14 +386,13 @@ fn x8_the_retry_budget_is_shared_across_steps() {
 }
 
 // ---------- X9 ----------
+// 7a: docs_open runs after the approval; the rules are unchanged (retry only when nothing was sent or ext busy).
 #[test]
 fn x9_docs_open_retries_only_when_nothing_was_sent_or_the_extension_said_busy() {
     for first in [err(LinkError::NotConnected), err(LinkError::Busy), ok(Busy)] {
         let r = Rig::new();
-        r.browser.script(vec![first, ok(EditorOpen)]);
-        let rep = r.run(&[docs("t")]);
-        assert_eq!(r.browser.reqs().len(), 2);
-        assert_eq!(rep.steps[0].res, Res::Ext(EditorOpen));
+        let rep = docs_approved(&r, vec![first, ok(EditorOpen), ok(EditorOpen)]);
+        assert_eq!(count_cmd(&r, &Command::DocsOpen), 2, "{:?}", r.browser.cmds());
         assert_eq!(rep.retries, 1);
     }
 }
@@ -369,18 +401,19 @@ fn x9_docs_open_retries_only_when_nothing_was_sent_or_the_extension_said_busy() 
 fn x9_docs_open_never_retries_after_it_may_have_made_a_doc() {
     for first in [ok(Timeout), ok(Error), ok(NeedsLogin), err(LinkError::Timeout), err(LinkError::Lost)] {
         let r = Rig::new();
-        r.browser.script(vec![first, ok(EditorOpen)]);
-        let rep = r.run(&[docs("t")]);
-        assert_eq!(r.browser.reqs().len(), 1, "a second docs_open could make a second empty doc");
-        assert_ne!(rep.steps[0].res, Res::Ext(EditorOpen));
+        let rep = docs_approved(&r, vec![first, ok(EditorOpen), ok(EditorOpen)]);
+        assert_eq!(count_cmd(&r, &Command::DocsOpen), 1, "a second docs_open could make a second empty doc");
         assert_eq!(rep.retries, 0);
+        assert!(r.paster.pasted().is_empty(), "nothing is pasted after a failed docs_open");
     }
 }
 
 // ---------- X10 ----------
 fn stop_in_hook(r: &Rig) {
     let e = r.exec.clone();
-    r.browser.set_hook(move |_, _| e.stop());
+    r.browser.set_hook(move |_, _| {
+        e.stop();
+    });
 }
 
 #[test]
@@ -494,12 +527,12 @@ fn x12_twenty_six_steps_run_nothing_and_are_refused() {
 fn x13_media_and_app_steps_use_the_step_3_effects_and_never_touch_chrome() {
     let r = Rig::new();
     let rep = r.run(&[media(MediaArg::PlayPause)]);
-    assert_eq!(rep.steps, vec![sr(OpKind::MediaKey, Res::Done, Tail::None)]);
+    assert_eq!(rep.steps, vec![sr(OpKind::MediaKey, Res::Done)]);
     assert_eq!(r.media.presses(), vec![MediaKey::PlayPause]);
     let rep = r.run(&[open_app("Notes")]);
-    assert_eq!(rep.steps, vec![sr(OpKind::AppOpen, Res::Done, Tail::None)]);
+    assert_eq!(rep.steps, vec![sr(OpKind::AppOpen, Res::Done)]);
     let rep = r.run(&[switch_app("notes")]);
-    assert_eq!(rep.steps, vec![sr(OpKind::AppSwitch, Res::Done, Tail::None)]);
+    assert_eq!(rep.steps, vec![sr(OpKind::AppSwitch, Res::Done)]);
     assert_eq!(r.launcher.opens(), vec![std::path::PathBuf::from("/Applications/Notes.app"), std::path::PathBuf::from("/Applications/Notes.app")]);
     assert_eq!(r.chrome.fronts(), 0);
     assert!(r.browser.reqs().is_empty());
@@ -525,7 +558,7 @@ fn x13_not_found_and_ambiguous_apps_use_the_step_3_texts() {
 // ---------- X14 ----------
 #[test]
 fn x14_a_result_that_does_not_belong_to_the_op_is_bad_result_and_is_not_retried() {
-    let yt_bad = [EditorOpen];
+    let yt_bad = [EditorOpen, Saved, NotFront];
     for code in yt_bad {
         let r = Rig::new();
         r.browser.script(vec![ok(code), ok(Playing)]);
@@ -533,14 +566,20 @@ fn x14_a_result_that_does_not_belong_to_the_op_is_bad_result_and_is_not_retried(
         assert_eq!(rep.steps[0].res, Res::BadResult, "{code:?} for yt_play");
         assert_eq!(r.browser.reqs().len(), 1);
     }
-    for (step, name) in [(docs("t"), "docs_open"), (cal("x", &[]), "cal_open")] {
-        for code in [Playing, Ad, Paused, NoVideo, Consent] {
-            let r = Rig::new();
-            r.browser.script(vec![ok(code), ok(EditorOpen)]);
-            let rep = r.run(std::slice::from_ref(&step));
-            assert_eq!(rep.steps[0].res, Res::BadResult, "{code:?} for {name}");
-            assert_eq!(r.browser.reqs().len(), 1, "no retry after a bad result");
-        }
+    // 7a: cal_save answers Saved (not EditorOpen); a Docs step needs its approval first.
+    for code in [Playing, Ad, Paused, NoVideo, Consent, EditorOpen, NotFront] {
+        let r = Rig::new();
+        r.browser.script(vec![ok(code), ok(Saved)]);
+        let rep = r.run(&[cal("x", &[])]);
+        assert_eq!(rep.steps[0].res, Res::BadResult, "{code:?} for cal_save");
+        assert_eq!(r.browser.reqs().len(), 1, "no retry after a bad result");
+    }
+    for code in [Playing, Ad, Paused, NoVideo, Consent, Saved, NotFront] {
+        let r = Rig::new();
+        let rep = docs_approved(&r, vec![ok(code), ok(EditorOpen)]);
+        assert_eq!(rep.steps.last().map(|s| s.res), Some(Res::BadResult), "{code:?} for docs_open");
+        assert_eq!(count_cmd(&r, &Command::DocsOpen), 1, "no retry after a bad result");
+        assert!(r.paster.pasted().is_empty());
     }
 }
 
@@ -560,7 +599,7 @@ fn assert_panel_rules(shown: &[Shown], what: &str) {
 fn x15_every_line_is_at_most_200_chars_at_most_6_lines_and_never_a_url() {
     let long = "x".repeat(400);
     let answers: Vec<Answer> = vec![
-        ok(Playing), ok(Ad), ok(Paused), ok(NoVideo), ok(EditorOpen), ok(NeedsLogin), ok(Consent), ok(NoAccess), ok(Timeout), ok(BadCmd), ok(Busy), ok(Unsafe),
+        ok(Playing), ok(Ad), ok(Paused), ok(NoVideo), ok(EditorOpen), ok(Saved), ok(NotFront), ok(NeedsLogin), ok(Consent), ok(NoAccess), ok(Timeout), ok(BadCmd), ok(Busy), ok(Unsafe),
         ok(Cancelled), ok(Error), err(LinkError::NotConnected), err(LinkError::Busy), err(LinkError::TooLong), err(LinkError::Timeout), err(LinkError::Lost), err(LinkError::Stopped),
     ];
     for a in answers {
@@ -613,8 +652,13 @@ fn x16_inner() {
     assert!(parse_exec("exec outcome=1 op=2 res=3 ms=4 retries=5 url=x").is_none() && parse_exec("exec outcome=a op=2 res=3 ms=4 retries=5").is_none());
     let (q, title) = ("kumquatsentinel", "walrussentinel");
     let r = Rig::new();
-    r.browser.script(vec![ok(Playing), ok(EditorOpen), ok(Timeout), ok(Timeout), ok(Timeout), ok(Timeout), ok(NoVideo)]);
-    r.run(&[yt(q), cal(title, &[]), docs(title), yt(q), open_url(&format!("https://example.com/{q}")), web_search(q)]);
+    r.browser.script(vec![ok(Playing), ok(Saved), ok(Timeout), ok(Timeout), ok(Timeout), ok(Timeout), ok(NoVideo)]);
+    r.run(&[yt(q), cal(title, &[]), yt(q), open_url(&format!("https://example.com/{q}")), web_search(q)]);
+    // 7a: a Docs step parks (draft + review) and a later task resumes it: no text of either is logged.
+    let r3 = Rig::new();
+    r3.run(&[docs(title)]);
+    r3.browser.script(vec![ok(EditorOpen), ok(EditorOpen)]);
+    r3.approve_and_resume();
     let r2 = Rig::new();
     r2.browser.fixed(LinkState::NotPaired);
     r2.run(&[yt(q)]);
@@ -668,21 +712,23 @@ fn x18_sleep_comes_in_slices_of_at_most_poll_and_each_retry_pauses_the_retry_pau
 }
 
 // ---------- X19 ----------
+// 7a: no guests = no approval: cal_save runs in the chain.
 #[test]
 fn x19_calendar_without_guests_then_youtube_both_run() {
     let r = Rig::new();
-    r.browser.script(vec![ok(EditorOpen), ok(Playing)]);
+    r.browser.script(vec![ok(Saved), ok(Playing)]);
     let steps = [cal("Review", &[]), yt("Halo")];
     let (_, shown) = r.plan(&steps);
     assert_eq!(r.browser.cmds().len(), 2);
-    assert!(matches!(r.browser.cmds()[0], Command::CalOpen { .. }) && matches!(r.browser.cmds()[1], Command::YtPlay { .. }));
-    assert_eq!(last_body(&shown), vec![line(1, CAL_TEXT), line(2, YT_PLAYING)]);
+    assert!(matches!(r.browser.cmds()[0], Command::CalSave { .. }) && matches!(r.browser.cmds()[1], Command::YtPlay { .. }));
+    assert_eq!(last_body(&shown), vec![line(1, CAL_SAVED_TEXT), line(2, YT_PLAYING)]);
     assert_eq!(r.chrome.fronts(), 1);
     let r2 = Rig::new();
-    r2.browser.script(vec![ok(EditorOpen), ok(Playing)]);
+    r2.browser.script(vec![ok(Saved), ok(Playing)]);
     let rep = r2.run(&steps);
-    assert_eq!(rep.steps, vec![sr(OpKind::CalendarOpen, Res::Ext(EditorOpen), Tail::Deferred), sr(OpKind::YoutubePlay, Res::Ext(Playing), Tail::None)]);
+    assert_eq!(rep.steps, vec![sr(OpKind::CalendarSave, Res::Ext(Saved)), sr(OpKind::YoutubePlay, Res::Ext(Playing))]);
     assert_eq!(rep.not_run, 0);
+    assert!(rep.awaiting.is_none());
 }
 
 // ---------- X20 ----------
@@ -746,26 +792,24 @@ fn x21_a_web_step_starting_late_gets_a_request_wait_capped_to_the_time_left() {
             c.set(85_000);
         }
     });
-    r.browser.script(vec![ok(Playing), ok(EditorOpen)]);
+    r.browser.script(vec![ok(Playing), ok(Saved)]);
     r.run(&[yt("a b"), cal("x", &[])]);
-    assert!(r.browser.reqs()[1].1 <= Duration::from_secs(5), "{:?}", r.browser.reqs()[1].1);
+    assert!(r.browser.reqs()[1].1 <= Duration::from_secs(5), "cal_wait is capped by the time left: {:?}", r.browser.reqs()[1].1);
 }
 
+// 7a: docs_open runs after the approval; the deadline restarts at the resume (Q6), then wins over a timeout.
 #[test]
 fn x21_a_docs_step_whose_wait_hits_the_deadline_ends_deadline_not_failed_and_is_not_retried() {
     for first in [ok(Timeout), err(LinkError::Timeout)] {
         let r = Rig::new();
         let c = r.clock.clone();
-        r.browser.set_hook(move |_, _| c.set(95_000));
+        r.run(&[docs("t"), media(MediaArg::Next)]);
+        r.browser.set_hook(move |_, _| c.set(200_000));
         r.browser.script(vec![first, ok(EditorOpen)]);
-        let (_, shown) = r.plan(&[docs("t"), media(MediaArg::Next)]);
-        assert_eq!(last_body(&shown), vec![line(1, DEADLINE_TEXT), "Not run: 1 more step".to_string()], "{first:?}");
-        assert_eq!(r.browser.reqs().len(), 1);
-        let r2 = Rig::new();
-        let c = r2.clock.clone();
-        r2.browser.set_hook(move |_, _| c.set(95_000));
-        r2.browser.script(vec![first]);
-        assert_eq!(r2.run(&[docs("t")]).steps[0].res, Res::Deadline);
+        let rep = r.approve_and_resume();
+        assert_eq!(count_cmd(&r, &Command::DocsOpen), 1, "{first:?}");
+        assert_eq!(rep.steps.last().map(|s| s.res), Some(Res::Deadline), "{first:?}");
+        assert!(r.media.presses().is_empty(), "the rest is not run");
     }
 }
 
@@ -784,7 +828,7 @@ fn x21_log_inner() {
     let c = r.clock.clone();
     r.browser.set_hook(move |_, _| c.set(95_000));
     r.browser.script(vec![ok(Timeout)]);
-    r.run(&[docs("t")]);
+    r.run(&[yt("t")]);
     let want = Res::Deadline.code() as u64;
     let found = captured().iter().filter(|x| x.contains("::so::exec")).filter_map(|x| parse_exec(x.split_once(' ').map(|y| y.1).unwrap_or(x))).any(|f| f[2] == want);
     assert!(found, "no exec record with res={want}: {:?}", captured());
@@ -801,7 +845,7 @@ fn x22_no_access_needs_login_and_consent_have_their_texts_and_are_not_retried() 
     }
     for code in [NoAccess, NeedsLogin] {
         let r = Rig::new();
-        r.browser.script(vec![ok(code), ok(EditorOpen)]);
+        r.browser.script(vec![ok(code), ok(Saved)]);
         assert_eq!(r.run(&[cal("x", &[])]).steps[0].res, Res::Ext(code));
         assert_eq!(r.browser.reqs().len(), 1);
     }
@@ -823,7 +867,7 @@ fn x23_paused_counts_as_ok_and_the_chain_continues() {
 #[test]
 fn x24_chrome_comes_to_the_front_once_per_task_even_with_three_web_steps() {
     let r = Rig::new();
-    r.browser.script(vec![ok(Playing), ok(EditorOpen), ok(Playing)]);
+    r.browser.script(vec![ok(Playing), ok(Saved), ok(Playing)]);
     r.run(&[yt("a b"), cal("x", &[]), yt("c d")]);
     assert_eq!(r.chrome.fronts(), 1);
     assert_eq!(r.browser.reqs().len(), 3);
