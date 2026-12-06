@@ -19,6 +19,7 @@ use crate::so::rules::phrase::{match_command, FastCommand};
 use crate::so::rules::router::FastRouter;
 use crate::so::safety::activity::Ev;
 use crate::so::safety::approval::{ChordKey, Decision, Why};
+use crate::so::safety::Controls;
 use crate::so::stt::sink::SpeechSink;
 use crate::so::settings::HotkeyChoice;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -290,13 +291,22 @@ fn s2_stop_during_the_draft_means_no_park_and_the_late_draft_is_dropped() {
 #[test]
 fn s3_stop_while_parked_drops_the_approval_and_nothing_runs() {
     let r = Rig::new();
+    let (controls, ui) = controls_on(&r);
     r.run(&[docs("t"), media(MediaArg::Next)]);
     assert!(r.desk.parked().is_some());
-    assert!(r.exec.stop(), "stopping an approval counts as something stopped");
+    controls.show_pending(); // the review is on screen
+    assert!(!ui.has("Stopped"), "nothing said yet");
+    assert!(controls.stop(), "stopping an approval counts as something stopped");
     assert!(r.desk.parked().is_none());
     assert!(!r.swallow.is_filled(), "the keys are released");
-    assert!(matches!(r.press(ChordKey::Enter, 700), Decision::Ignored(Why::NonePending)) || r.desk.parked().is_none());
+    assert!(ui.has("Stopped"), "\"Stopped\" is shown: {:?}", ui.texts());
+    // a chord after the stop decides nothing (the desk is used directly: there is no approval to `press`)
+    let began = r.clock.at(elapsed_ms(&r.clock) + 700);
+    r.clock.set(elapsed_ms(&r.clock) + 800);
+    assert!(matches!(r.desk.chord(ChordKey::Enter, began), Decision::Ignored(Why::NonePending)));
+    assert!(matches!(r.desk.chord(ChordKey::Esc, began), Decision::Ignored(Why::NonePending)));
     assert!(r.browser.reqs().is_empty() && r.paster.pasted().is_empty() && r.media.presses().is_empty());
+    assert!(r.act.evs().contains(&Ev::Stopped), "{:?}", r.act.evs());
     assert!(!r.exec.stop(), "nothing left to stop");
 }
 

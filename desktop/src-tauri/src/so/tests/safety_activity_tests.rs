@@ -168,6 +168,31 @@ fn g3_old_files_are_pruned_at_startup_off_the_calling_thread_and_on_a_day_change
     assert!(dir.join(day_file(2026, 12, 16)).exists());
 }
 
+#[test]
+fn g3_same_day_records_never_prune_again_and_a_day_change_prunes_by_the_new_day_with_30_days_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("activity");
+    let wall = wall_at(2026, 11, 15);
+    let a = FileActivity::new(dir.clone(), wall.clone());
+    a.record(Ev::TaskStart, 1, 0, 0, 0);
+    std::thread::sleep(std::time::Duration::from_millis(30)); // the startup prune is done
+    // an old file appears after startup; records on the same day leave it alone (no prune per record)
+    touch(&dir, &day_file(2026, 10, 1));
+    *wall.now.lock().unwrap() = dt(2026, 11, 15, 23, 59);
+    a.record(Ev::TaskStart, 2, 0, 0, 0);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(dir.join(day_file(2026, 10, 1)).exists(), "same day: no prune");
+    // the day changes: 2026-12-15 -> files older than 30 days go (11-15 is 30 days old: kept; 11-14 is 31: gone)
+    touch(&dir, &day_file(2026, 11, 14));
+    *wall.now.lock().unwrap() = dt(2026, 12, 15, 0, 1);
+    a.record(Ev::TaskStart, 3, 0, 0, 0);
+    let (d1, d2) = (dir.clone(), dir.clone());
+    wait("the day-change prune ran", || !d1.join(day_file(2026, 10, 1)).exists() && !d2.join(day_file(2026, 11, 14)).exists());
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(dir.join(day_file(2026, 11, 15)).exists(), "exactly 30 days old stays");
+    assert!(dir.join(day_file(2026, 12, 15)).exists(), "the new day's own file was written");
+}
+
 // ---------- G4 ----------
 #[test]
 fn g4_clear_deletes_activity_files_truncates_the_app_log_and_deletes_rotated_logs() {

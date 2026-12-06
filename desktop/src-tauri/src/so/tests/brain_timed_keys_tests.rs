@@ -116,3 +116,70 @@ fn r3_a_second_get_while_the_first_hangs_makes_no_second_inner_get() {
     assert_eq!(inner.gets(), 1, "at most one Keychain read outstanding");
     inner.release();
 }
+
+// ---------- FQ14: the brain maps a waiting Keychain to outcome 16 and the fixed text ----------
+use super::brain_support::{brain_records, leaks, outcomes, FailStore, Scripted, PLAN_OK};
+use super::rules_support::{captured, in_child, install_capture, run_isolated, FakeClock};
+use crate::so::brain::brain::{Brain, BrainChoice, Limits};
+use crate::so::brain::provider::Provider;
+use crate::so::panel::Kind;
+use crate::so::rules::SlowRouter;
+
+const FQ14: &str = "Allow Keychain access in the dialog, then try again";
+const SAY_TEXT: &str = "play blinding lights on youtube";
+
+fn brain_over(store: Arc<dyn KeyStore>, p: Arc<Scripted>) -> (Brain, Arc<FakeClock>) {
+    let clock = FakeClock::new();
+    let brain = Brain::new(
+        vec![p as Arc<dyn Provider>],
+        store,
+        Arc::new(|| BrainChoice { provider: ProviderId::Gemini, model: "gemini-3.5-flash-lite".into() }),
+        clock.clone(),
+        Arc::new(|_| {}),
+        Limits { max_in_flight: 2, max_per_hour: 120 },
+    );
+    (brain, clock)
+}
+
+#[test]
+fn fq14_a_waiting_keychain_gives_the_fixed_line_and_no_provider_call() {
+    let p = Scripted::new(ProviderId::Gemini, Ok(PLAN_OK.to_string()));
+    let (brain, clock) = brain_over(Arc::new(FailStore(KeyError::Waiting)), p.clone());
+    let r = brain.think(SAY_TEXT, clock.at(0));
+    let lines: Vec<(String, Kind)> = r.lines.iter().map(|l| (l.text.clone(), l.kind)).collect();
+    assert_eq!(lines, vec![(FQ14.to_string(), Kind::Warn)]);
+    assert_eq!(p.count(), 0, "no request without a key");
+}
+
+#[test]
+fn fq14_the_waiting_keychain_is_outcome_16_in_the_log_with_integers_only() {
+    run_isolated(module_path!(), "fq14_inner");
+}
+#[test]
+#[ignore]
+fn fq14_inner() {
+    if !in_child() {
+        return;
+    }
+    install_capture();
+    let baseline = captured().len();
+    let p = Scripted::new(ProviderId::Gemini, Ok(PLAN_OK.to_string()));
+    let (brain, clock) = brain_over(Arc::new(FailStore(KeyError::Waiting)), p);
+    let _ = brain.think(SAY_TEXT, clock.at(0));
+    let recs = brain_records(&captured().into_iter().skip(baseline).collect::<Vec<_>>());
+    assert_eq!(outcomes(&recs), vec![16], "{recs:?}");
+    assert_eq!(leaks(&recs), Vec::<String>::new());
+}
+
+#[test]
+fn fq14_a_real_timed_keys_over_a_hanging_store_reaches_the_brain_as_the_fq14_line() {
+    let inner = Hanging::new();
+    let timed: Arc<dyn KeyStore> = Arc::new(TimedKeys::new(inner.clone(), WAIT));
+    let p = Scripted::new(ProviderId::Gemini, Ok(PLAN_OK.to_string()));
+    let (brain, clock) = brain_over(timed, p.clone());
+    let r = brain.think(SAY_TEXT, clock.at(0));
+    inner.release();
+    assert_eq!(r.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>(), vec![FQ14.to_string()]);
+    assert_eq!(p.count(), 0);
+    assert_eq!(inner.gets(), 1);
+}

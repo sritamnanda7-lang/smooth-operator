@@ -13,11 +13,12 @@ use crate::so::exec::ExecConfig;
 use crate::so::hotkey::watcher::Clock;
 use crate::so::safety::activity::{Activity, Ev};
 use crate::so::safety::approval::{ApprovalConfig, ChordKey, Decision, Desk, Grant, SwallowSet};
-use crate::so::safety::Controls;
+use crate::so::safety::{Controls, ControlsUi, DeskControls};
+use crate::so::settings::HotkeyChoice;
 use crate::so::link::commands::LinkState;
 use crate::so::link::protocol::{Command, ResultCode};
 use crate::so::link::server::{CmdReply, LinkError};
-use crate::so::panel::Line;
+use crate::so::panel::{Kind, Line, ReviewView};
 use crate::so::rules::PlanRunner;
 use chrono::{DateTime, Duration as CDuration, LocalResult, NaiveDate, NaiveDateTime, Utc};
 use std::collections::VecDeque;
@@ -99,6 +100,9 @@ pub struct FakeWall {
     pub overlaps: Vec<(NaiveDateTime, i32, i32)>,
     /// From this local time on the offset is the second value (a one-way DST switch).
     pub switch: Option<(NaiveDateTime, i32)>,
+    /// Added to the UTC offset of every local time (seconds east): a test sets it to model "the system time zone
+    /// changed" between a park and a resume.
+    pub tz_shift: std::sync::atomic::AtomicI32,
 }
 pub fn dt(y: i32, m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime {
     NaiveDate::from_ymd_opt(y, m, d).unwrap().and_hms_opt(h, min, 0).unwrap()
@@ -109,14 +113,14 @@ impl FakeWall {
         Self::at(dt(2026, 11, 15, 10, 0), 19_800)
     }
     pub fn at(now: NaiveDateTime, offset_secs: i32) -> Arc<Self> {
-        Arc::new(FakeWall { now: Mutex::new(now), offset_secs, gaps: vec![], overlaps: vec![], switch: None })
+        Arc::new(FakeWall { now: Mutex::new(now), offset_secs, gaps: vec![], overlaps: vec![], switch: None, tz_shift: Default::default() })
     }
     pub fn with_dst(now: NaiveDateTime, offset_secs: i32, gaps: Vec<NaiveDateTime>, overlaps: Vec<(NaiveDateTime, i32, i32)>) -> Arc<Self> {
-        Arc::new(FakeWall { now: Mutex::new(now), offset_secs, gaps, overlaps, switch: None })
+        Arc::new(FakeWall { now: Mutex::new(now), offset_secs, gaps, overlaps, switch: None, tz_shift: Default::default() })
     }
     /// Offset `before` until local time `at`, then `after` (no gap or overlap modelled).
     pub fn with_switch(now: NaiveDateTime, before: i32, at: NaiveDateTime, after: i32) -> Arc<Self> {
-        Arc::new(FakeWall { now: Mutex::new(now), offset_secs: before, gaps: vec![], overlaps: vec![], switch: Some((at, after)) })
+        Arc::new(FakeWall { now: Mutex::new(now), offset_secs: before, gaps: vec![], overlaps: vec![], switch: Some((at, after)), tz_shift: Default::default() })
     }
     fn utc(local: NaiveDateTime, offset: i32) -> DateTime<Utc> {
         DateTime::from_naive_utc_and_offset(local - CDuration::seconds(offset as i64), Utc)
@@ -133,7 +137,7 @@ impl WallClock for FakeWall {
         if let Some((_, early, late)) = self.overlaps.iter().find(|o| o.0 == local) {
             return LocalResult::Ambiguous(Self::utc(local, *early), Self::utc(local, *late));
         }
-        let offset = self.switch.filter(|s| local >= s.0).map_or(self.offset_secs, |s| s.1);
+        let offset = self.switch.filter(|s| local >= s.0).map_or(self.offset_secs, |s| s.1) + self.tz_shift.load(Ordering::SeqCst);
         LocalResult::Single(Self::utc(local, offset))
     }
 }
@@ -715,4 +719,117 @@ impl PlanRunner for FakeRunner {
         }
         self.hold
     }
+}
+
+// ---------- 7a increment 3 seams: the panel side of approvals, a scripted `resume_plan`, `DeskControls` over a rig ----------
+/// What `DeskControls` wrote to the panel, in order.
+#[derive(Debug, Clone)]
+pub enum UiEv {
+    Review(u64, ReviewView),
+    Lines(u64, Vec<Line>),
+    Hide(u64, u64),
+}
+#[derive(Default)]
+pub struct FakeUi {
+    pub evs: Mutex<Vec<UiEv>>,
+}
+impl FakeUi {
+    pub fn new() -> Arc<Self> {
+        Arc::new(FakeUi::default())
+    }
+    pub fn evs(&self) -> Vec<UiEv> {
+        self.evs.lock().unwrap().clone()
+    }
+    /// Every line text written, in order (reviews are not lines).
+    pub fn texts(&self) -> Vec<String> {
+        self.evs().into_iter().filter_map(|e| if let UiEv::Lines(_, l) = e { Some(l) } else { None }).flatten().map(|l| l.text).collect()
+    }
+    /// Every line written with its kind.
+    pub fn lines(&self) -> Vec<Line> {
+        self.evs().into_iter().filter_map(|e| if let UiEv::Lines(_, l) = e { Some(l) } else { None }).flatten().collect()
+    }
+    pub fn reviews(&self) -> Vec<(u64, ReviewView)> {
+        self.evs().into_iter().filter_map(|e| if let UiEv::Review(o, v) = e { Some((o, v)) } else { None }).collect()
+    }
+    pub fn has(&self, text: &str) -> bool {
+        self.texts().iter().any(|t| t == text)
+    }
+    pub fn hides(&self) -> Vec<(u64, u64)> {
+        self.evs().into_iter().filter_map(|e| if let UiEv::Hide(o, s) = e { Some((o, s)) } else { None }).collect()
+    }
+    /// The owner id of the Lines write that carried `text`.
+    pub fn owner_of(&self, text: &str) -> Option<u64> {
+        self.evs().into_iter().find_map(|e| match e {
+            UiEv::Lines(o, l) if l.iter().any(|x| x.text == text) => Some(o),
+            _ => None,
+        })
+    }
+}
+impl ControlsUi for FakeUi {
+    fn show_review(&self, owner: u64, view: ReviewView) {
+        self.evs.lock().unwrap().push(UiEv::Review(owner, view));
+    }
+    fn show_lines(&self, owner: u64, lines: Vec<Line>) {
+        self.evs.lock().unwrap().push(UiEv::Lines(owner, lines));
+    }
+    fn hide_after(&self, owner: u64, secs: u64) {
+        self.evs.lock().unwrap().push(UiEv::Hide(owner, secs));
+    }
+}
+
+/// One scripted answer of `resume_plan`.
+pub enum Resume {
+    /// Show these lines, return this hold (seconds).
+    Lines(Vec<&'static str>, u64),
+    /// Lose the race: give the grant back.
+    Lose,
+}
+/// A `PlanRunner` whose `resume_plan` is scripted and records what it was given.
+/// (approval id, the draft in the grant, name of the calling thread).
+pub type ResumeCall = (u64, Option<String>, Option<String>);
+pub struct ScriptRunner {
+    script: Mutex<VecDeque<Resume>>,
+    /// (approval id, the draft in the grant, name of the calling thread) per `resume_plan` call.
+    pub calls: Mutex<Vec<ResumeCall>>,
+}
+impl ScriptRunner {
+    pub fn new() -> Arc<Self> {
+        Arc::new(ScriptRunner { script: Mutex::new(VecDeque::new()), calls: Mutex::new(vec![]) })
+    }
+    pub fn push(&self, r: Resume) {
+        self.script.lock().unwrap().push_back(r);
+    }
+    pub fn calls(&self) -> Vec<ResumeCall> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+impl PlanRunner for ScriptRunner {
+    fn run_plan(&self, _steps: &[Step], _show: &dyn Fn(Vec<Line>)) -> u64 {
+        0
+    }
+    fn resume_plan(&self, g: Grant, show: &dyn Fn(Vec<Line>)) -> Result<u64, Grant> {
+        self.calls.lock().unwrap().push((g.id(), g.parked().draft.clone(), std::thread::current().name().map(|s| s.to_string())));
+        match self.script.lock().unwrap().pop_front().unwrap_or(Resume::Lines(vec!["Done"], 5)) {
+            Resume::Lines(lines, hold) => {
+                show(lines.into_iter().map(|t| Line::new(t, Kind::Info)).collect());
+                Ok(hold)
+            }
+            Resume::Lose => Err(g),
+        }
+    }
+}
+
+/// The real `DeskControls` over a rig's executor and desk, with a fake panel (Fn hotkey).
+pub fn controls_on(r: &Rig) -> (Arc<DeskControls>, Arc<FakeUi>) {
+    let ui = FakeUi::new();
+    let (e1, e2) = (r.exec.clone(), r.exec.clone());
+    let c = DeskControls::new(
+        r.desk.clone(),
+        r.exec.clone() as Arc<dyn PlanRunner>,
+        Arc::new(move || e1.stop()),
+        Arc::new(move || e2.busy()),
+        ui.clone(),
+        Arc::new(|| HotkeyChoice::Fn),
+    );
+    (c, ui)
 }

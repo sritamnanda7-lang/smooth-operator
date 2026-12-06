@@ -58,4 +58,7 @@ mod exec_approval_tests;
 mod hotkey_chord_tests;
 mod safety_activity_tests;
 mod safety_approval_tests;
+mod safety_controls_tests;
+mod safety_review_tests;
+mod exec_inc3_tests;
 mod safety_risk_tests;

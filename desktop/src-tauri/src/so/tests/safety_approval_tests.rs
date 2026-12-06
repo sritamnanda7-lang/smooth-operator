@@ -246,7 +246,11 @@ fn a10_restore_in_the_same_epoch_keeps_the_id_and_the_original_expiry_and_refill
     // the expiry is the ORIGINAL one (600 s from the park), not restarted at the restore
     d.at_least(600_001);
     let dec = d.press(id, ChordKey::Enter, 700);
-    assert_eq!(ignored(&dec), Some(&Why::Expired), "a restore must not extend the approval");
+    // The desk's own expiry thread may see the advanced clock first (it was nudged by the restore): then the press finds
+    // nothing pending. Either way the approval is dead, logged as expired, and the keys are free.
+    assert!(matches!(ignored(&dec), Some(Why::Expired | Why::NonePending)), "a restore must not extend the approval");
+    assert!(d.act.evs().contains(&Ev::Expired), "{:?}", d.act.evs());
+    assert!(!d.swallow.is_filled() && d.desk.parked().is_none());
 }
 
 // ---------- A11 ----------
