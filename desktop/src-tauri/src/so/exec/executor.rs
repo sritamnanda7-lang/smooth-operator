@@ -9,7 +9,7 @@ use super::{
     metrics, result_text, ExecConfig, Res, StepResult, BUSY_TEXT, CAL_SLOW_TEXT, CAL_STOPPED_INVITED_TEXT, CAL_STOPPED_TEXT, CONNECTING_TEXT, DOC_MAYBE_LEFT_TEXT, RESULT_SECS,
     RUNS_NOW, STOPPED_TEXT, TOO_MANY_GUESTS_TEXT,
 };
-use crate::so::brain::draft::{Writer, DEFAULT_WORDS, MAX_DRAFT_CHARS};
+use crate::so::brain::draft::{clean_draft, Writer, DEFAULT_WORDS};
 use crate::so::brain::plan::{action_code, op_risk, ops_of, step_line, Action, MediaArg, OpKind, Step, MAX_STEPS};
 use crate::so::hotkey::watcher::Clock;
 use crate::so::link::commands::LinkState;
@@ -473,12 +473,12 @@ impl Executor {
         if let Some(h) = self.halted(t) {
             return h; // a late result is dropped
         }
-        match got {
-            Ok(text) if (1..=MAX_DRAFT_CHARS).contains(&text.chars().count()) => {
+        // The cleaned text is what the review shows and what is pasted (O3): hidden characters are gone before it parks.
+        match got.and_then(|raw| clean_draft(&raw)) {
+            Ok(text) => {
                 carry.draft = Some(text);
                 Res::Done
             }
-            Ok(_) => Res::Draft(crate::so::brain::draft::DraftError::BadReply),
             Err(e) => Res::Draft(e),
         }
     }

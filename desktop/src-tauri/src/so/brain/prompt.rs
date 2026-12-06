@@ -29,7 +29,13 @@ pub const MAX_TRANSCRIPT_CHARS: usize = 1000;
 /// Cleans the transcript so it cannot close the tag or hide text: control characters become spaces,
 /// `<` and `>` become look-alike quote marks, then it is trimmed; wraps it in `<command>`.
 pub fn user_message(transcript: &str) -> String {
-    let clean: String = transcript
+    format!("<command>{}</command>", defang(transcript))
+}
+
+/// Control characters become spaces, `<` and `>` become look-alike quote marks, then trimmed (so text cannot
+/// close the tag around it or hide inside it).
+pub fn defang(text: &str) -> String {
+    let clean: String = text
         .chars()
         .map(|c| match c {
             '<' => '\u{2039}',
@@ -38,7 +44,7 @@ pub fn user_message(transcript: &str) -> String {
             c => c,
         })
         .collect();
-    format!("<command>{}</command>", clean.trim())
+    clean.trim().to_string()
 }
 
 pub fn request(transcript: &str) -> BrainRequest {
