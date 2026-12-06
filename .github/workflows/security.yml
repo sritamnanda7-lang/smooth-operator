@@ -59,6 +59,12 @@ jobs:
       # GHSA-fc5q-39xc-vjpf: same picomatch advisory as above (desktop lockfile).
       # GHSA-g3hv-75wg-m249: minimatch DoS in eslint tooling (dev only, never shipped,
       # input is our own lint globs). Revisit when typescript-eslint moves to minimatch 11.
+      # GHSA-c859-jr93-m5j4: minimatch 10.2.6 escape() mismatch, same eslint tooling (dev only, never
+      # shipped, no escape() of user input). No in-range fix. Accepted 2026-12-06 founder; revisit at step 9.
+      # GHSA-6jcc-5g8w-32mx: i18next <26.3.4 deepExtend DoS. Needs attacker-supplied translation
+      # resources; ours are bundled in desktop/src/i18n/locales and never loaded from the network.
+      # Fix needs i18next 26 (major bump of frozen desktop/package.json). Accepted 2026-12-06 founder;
+      # upgrade before step 9 release.
       - name: bun audit (desktop)
         working-directory: desktop
-        run: bun audit --ignore=GHSA-g3hv-75wg-m249 --ignore=GHSA-fc5q-39xc-vjpf
+        run: bun audit --ignore=GHSA-g3hv-75wg-m249 --ignore=GHSA-fc5q-39xc-vjpf --ignore=GHSA-c859-jr93-m5j4 --ignore=GHSA-6jcc-5g8w-32mx
