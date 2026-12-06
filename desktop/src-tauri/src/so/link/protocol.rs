@@ -110,6 +110,11 @@ impl ResultCode {
     }
 }
 
+// 7a inc 5 parses "saved" / "not_front" (test L2 first); until then keep them referenced.
+const _: () = {
+    let _ = [ResultCode::Saved, ResultCode::NotFront];
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BadMsg {
     TooBig,
