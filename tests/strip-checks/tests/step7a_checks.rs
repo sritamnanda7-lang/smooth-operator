@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: FSL-1.1-MIT
-//! Step 7a static checks X2, X4, X5, X6 (scoped to `so/safety` and `paste.rs`), X10, X11. Read files only; never
+//! Step 7a static checks X2, X3, X4, X5, X6 (scoped to `so/safety` and `paste.rs`), X10, X11. Read files only; never
 //! compile app code. Same style as step6_checks.rs.
 //! Run: `cargo test --manifest-path tests/strip-checks/Cargo.toml --test step7a_checks`.
-//! Numbers match draft/step-7a-plan.md (Rev 4), "Static". X1, X3, X7-X9 come with their increments (5, 6).
+//! Numbers match draft/step-7a-plan.md (Rev 4), "Static". X1, X7-X9 come with their increments (5, 6).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -156,6 +156,44 @@ fn x02_exec_never_reads_step_risk_and_uses_op_risk_and_gate() {
     let imports_gate = ex.split("use ").filter(|s| s.starts_with("crate::so::safety::risk")).any(|s| s.split(';').next().unwrap_or("").contains("gate"));
     assert!(imports_gate && ex.contains("gate(op_risk(") || ex.contains("risk::gate("), "executor.rs must call safety::risk::gate on op_risk (the one place a risk becomes Run / Park / Refuse)");
     assert_none("`.risk` read in so/exec", hits(rust_code(EXEC), &[".risk"]).into_iter().filter(|h| !h.contains(".risk_of")).collect());
+}
+
+// ---- X3: the panel page has no IPC and no HTML parsing ----
+const PANEL_DIR: &str = "desktop/src/so/panel";
+const X3_NEEDLES: [&str; 6] = ["invoke", "__TAURI__", "innerHTML", "outerHTML", "insertAdjacentHTML", "@tauri-apps"];
+fn is_page_comment(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') || t.starts_with("<!--")
+}
+fn page_hits(files: &[PathBuf], needles: &[&str]) -> Vec<String> {
+    let mut out = vec![];
+    for f in files {
+        let src = fs::read_to_string(f).unwrap_or_else(|e| panic!("cannot read {}: {e}", f.display()));
+        for (i, l) in src.lines().enumerate() {
+            if !is_page_comment(l) && needles.iter().any(|n| l.contains(n)) {
+                out.push(format!("{}:{}: {}", f.strip_prefix(root()).unwrap_or(f).display(), i + 1, l.trim()));
+            }
+        }
+    }
+    out
+}
+#[test]
+fn x03_panel_page_has_no_invoke_no_tauri_global_and_no_inner_html() {
+    let files = files_under(PANEL_DIR, &["ts", "js", "html"]);
+    let names: Vec<String> = files.iter().map(|f| relp(f)).collect();
+    for want in ["index.html", "main.ts", "render.ts"] {
+        assert!(names.iter().any(|n| n.ends_with(want)), "{want} missing under {PANEL_DIR}: {names:?}");
+    }
+    assert_none("IPC or HTML parsing in the panel page", page_hits(&files, &X3_NEEDLES));
+}
+#[test]
+fn x03_scanner_can_fail_and_skips_comments() {
+    let dir = std::env::temp_dir().join(format!("so-x3-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.ts");
+    fs::write(&f, "// innerHTML in a comment is fine\nel.innerHTML = x;\nconst a = window.__TAURI__;\nawait invoke(\"x\");\n").unwrap();
+    assert_eq!(page_hits(&[f], &X3_NEEDLES).len(), 3);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---- X4: no logging in safety or paste.rs ----
