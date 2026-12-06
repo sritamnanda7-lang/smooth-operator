@@ -7,7 +7,7 @@ use super::hotkey::watcher::TalkSink;
 use super::settings::HotkeyChoice;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow};
@@ -216,6 +216,8 @@ pub struct TaggedPanel {
     panel: Arc<dyn PanelOut>,
     /// Highest talk id seen. The lock is held while writing, so two writes cannot interleave.
     newest: Mutex<u64>,
+    /// Called after a hide that was applied (see `set_after_hide`). A `OnceLock` is a cell that is filled once.
+    after_hide: OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl TaggedPanel {
@@ -223,7 +225,14 @@ impl TaggedPanel {
         TaggedPanel {
             panel,
             newest: Mutex::new(0),
+            after_hide: OnceLock::new(),
         }
+    }
+
+    /// Sets what runs after a hide that was applied (not a stale one that was dropped), once `newest` is
+    /// released, so the hook may write to this panel again. The first call wins. 7a: re-shows a pending review.
+    pub fn set_after_hide(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.after_hide.set(f);
     }
 
     pub fn show(&self, talk_id: u64, payload: PanelPayload) {
@@ -236,13 +245,18 @@ impl TaggedPanel {
     }
 
     pub fn hide(&self, talk_id: u64) {
-        let mut newest = self.newest.lock().unwrap_or_else(|e| e.into_inner());
-        if talk_id < *newest || self.panel.sticky() {
-            return;
+        {
+            let mut newest = self.newest.lock().unwrap_or_else(|e| e.into_inner());
+            if talk_id < *newest || self.panel.sticky() {
+                return;
+            }
+            *newest = talk_id;
+            self.panel.hide();
+            set_last(None);
         }
-        *newest = talk_id;
-        self.panel.hide();
-        set_last(None);
+        if let Some(f) = self.after_hide.get() {
+            f();
+        }
     }
 }
 

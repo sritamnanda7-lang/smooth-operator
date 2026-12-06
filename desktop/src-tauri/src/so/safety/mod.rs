@@ -5,6 +5,8 @@
 pub mod activity;
 pub mod approval;
 pub mod risk;
+pub mod ui;
+pub mod wire;
 
 use crate::so::exec::RESULT_SECS;
 use crate::so::panel::{next_owner, Kind, Line, ReviewView};
@@ -25,6 +27,9 @@ pub trait Controls: Send + Sync {
     fn stop_quiet(&self) -> bool {
         self.stop()
     }
+    /// A task (or the rest of one after an approval) just ended on this thread: a pending approval's review
+    /// goes on screen now. Default: nothing.
+    fn task_ended(&self) {}
 }
 
 pub const FINISHING_TEXT: &str = "Finishing the last task first";
@@ -95,6 +100,15 @@ impl DeskControls {
         }
     }
 
+    /// The panel was hidden by its owner: the desk is told the review is off screen, and a pending review comes
+    /// back unless a task runs (then a later press brings it back, Q2).
+    pub fn panel_hidden(&self) {
+        self.desk.hidden();
+        if !(self.busy)() {
+            self.show_pending();
+        }
+    }
+
     fn say(&self, text: &str, kind: Kind, secs: u64) {
         let owner = next_owner();
         self.ui.show_lines(owner, vec![Line::new(text, kind)]);
@@ -119,7 +133,12 @@ impl DeskControls {
             let owner = next_owner();
             let show = |lines: Vec<Line>| me.ui.show_lines(owner, lines);
             match me.runner.resume_plan(g, &show) {
-                Ok(hold) => me.ui.hide_after(owner, hold.min(RESULT_SECS)),
+                Ok(hold) => {
+                    // A second approval later in the chain: its review comes up (a newer owner, so the
+                    // hide below, for this owner, is then dropped).
+                    me.task_ended();
+                    me.ui.hide_after(owner, hold.min(RESULT_SECS));
+                }
                 // Lost a race (another task started, or a stop came): put it back.
                 Err(g) => me.put_back(g),
             }
@@ -180,12 +199,16 @@ impl Controls for DeskControls {
     fn stop_quiet(&self) -> bool {
         (self.stop_task)()
     }
+
+    fn task_ended(&self) {
+        if !(self.busy)() {
+            self.show_pending();
+        }
+    }
 }
 
-// Wired by the app in 7a increment 6; until then these references keep them compiled without an allow.
+// `Desk::review_up` is read by tests only (and `review_view` by `show_pending`); this reference keeps it compiled
+// without a dead-code warning and without an allow.
 const _: () = {
-    let _ = DeskControls::new;
-    let _ = DeskControls::show_pending;
-    let _ = review_view;
     let _ = Desk::review_up;
 };

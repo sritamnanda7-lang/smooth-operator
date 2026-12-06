@@ -180,24 +180,36 @@ pub fn clear_menu_item(app: &AppHandle) -> tauri::Result<MenuItem<tauri::Wry>> {
     MenuItem::with_id(app, CLEAR_MENU_ID, CLEAR_MENU_TEXT, true, None::<&str>)
 }
 
-/// `app.on_menu_event` handler: our id clears the log and shows the text; other ids are ignored.
-pub fn on_menu(app: &AppHandle, id: &str) {
+/// The one activity log, under `<app data>/activity`. Building it starts the startup prune (once; a new day prunes again).
+pub fn file_activity(app_data: &Path, wall: Arc<dyn WallClock>) -> Arc<FileActivity> {
+    Arc::new(FileActivity::new(app_data.join("activity"), wall))
+}
+
+/// The menu handler without an `AppHandle`: our id runs `clear`, then says the result through `say`; returns true
+/// when the id was ours (even if clearing failed). Other ids are not touched.
+pub fn on_menu_with(id: &str, clear: &dyn Fn() -> bool, say: &dyn Fn(Line)) -> bool {
     if id != CLEAR_MENU_ID {
-        return;
+        return false;
     }
-    let done = match (activity_dir(app), crate::portable::app_log_dir(app).ok()) {
+    let done = clear();
+    say(Line::new(if done { CLEARED_TEXT } else { CLEAR_FAILED_TEXT }, if done { Kind::Info } else { Kind::Warn }));
+    true
+}
+
+/// `app.on_menu_event` handler: our id clears the log and shows the text; other ids are ignored.
+pub fn on_menu(app: &AppHandle, id: &str) -> bool {
+    let do_clear = || match (activity_dir(app), crate::portable::app_log_dir(app).ok()) {
         (Some(a), Some(l)) => clear(&a, &l).is_ok(),
         _ => false,
     };
-    let line = Line::new(if done { CLEARED_TEXT } else { CLEAR_FAILED_TEXT }, if done { Kind::Info } else { Kind::Warn });
-    crate::so::panel::show_timed(&panel_out(app), PanelPayload::new(vec![line]), std::time::Duration::from_secs(CLEARED_SECS));
+    let say = |line: Line| crate::so::panel::show_timed(&panel_out(app), PanelPayload::new(vec![line]), std::time::Duration::from_secs(CLEARED_SECS));
+    on_menu_with(id, &do_clear, &say)
 }
 
-// Wired into the tray in 7a increment 6; until then these references keep them compiled without an allow.
+// `on_menu` and `clear_menu_item` are used by the app on macOS builds only (the tray); `file_activity` by `exec/real.rs`.
+// These references keep them compiled on other platforms without a dead-code warning and without an allow.
 const _: () = {
-    let _ = FileActivity::new;
-    let _ = prune;
+    let _ = file_activity;
     let _ = clear_menu_item;
     let _ = on_menu;
-    let _ = activity_dir;
 };
