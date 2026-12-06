@@ -27,8 +27,9 @@ pub fn yt_url(query: &str) -> String {
     with_params(YT_BASE, &[("search_query", query)]).unwrap_or_else(|| YT_BASE.to_string())
 }
 
+/// The event's times, checked once: local start (for the `when` text), UTC start and end, minutes.
 /// Errors: PastTime, NoSuchTime, TooFar (Failed for a date/time the parser should have refused).
-pub fn cal_url(title: &str, date: &str, time: &str, minutes: Option<u16>, wall: &dyn WallClock) -> Result<String, Res> {
+fn cal_times(date: &str, time: &str, minutes: Option<u16>, wall: &dyn WallClock) -> Result<(NaiveDateTime, DateTime<Utc>, DateTime<Utc>, u16), Res> {
     let now = wall.now_local();
     let time = NaiveTime::parse_from_str(time, "%H:%M").map_err(|_| Res::Failed)?;
     let day = resolve_date(date, now, time).ok_or(Res::Failed)?;
@@ -50,29 +51,63 @@ pub fn cal_url(title: &str, date: &str, time: &str, minutes: Option<u16>, wall: 
     if start > now_early.checked_add_signed(Duration::days(MAX_DAYS_AHEAD)).ok_or(Res::Failed)? {
         return Err(Res::TooFar);
     }
-    if !(5..=480).contains(&minutes.unwrap_or(60)) {
+    let minutes = minutes.unwrap_or(60);
+    if !(5..=480).contains(&minutes) {
         return Err(Res::Failed);
     }
     // End = start instant + minutes, so a clock change in between cannot stretch the event.
-    let end = start.checked_add_signed(Duration::minutes(i64::from(minutes.unwrap_or(60)))).ok_or(Res::Failed)?;
-    let stamp = |t: DateTime<Utc>| t.format("%Y%m%dT%H%M%SZ").to_string();
-    let dates = format!("{}/{}", stamp(start), stamp(end));
-    with_params(CAL_BASE, &[("action", "TEMPLATE"), ("text", title), ("dates", &dates)]).ok_or(Res::Failed)
+    let end = start.checked_add_signed(Duration::minutes(i64::from(minutes))).ok_or(Res::Failed)?;
+    Ok((start_local, start, end, minutes))
 }
 
-/// 7a: the Calendar values computed once at park time (or at run when there are no guests): the editor URL
-/// (`add=` = guests joined by commas), UTC start and end, and the `when` text the review shows.
-/// Errors as `cal_url`. Stub.
-#[allow(dead_code)] // 7a stub: used when wired
+fn cal_dates(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
+    let stamp = |t: DateTime<Utc>| t.format("%Y%m%dT%H%M%SZ").to_string();
+    format!("{}/{}", stamp(start), stamp(end))
+}
+
+/// The plain editor URL (step 6, no guests). Errors: PastTime, NoSuchTime, TooFar, Failed.
+pub fn cal_url(title: &str, date: &str, time: &str, minutes: Option<u16>, wall: &dyn WallClock) -> Result<String, Res> {
+    let (_, start, end, _) = cal_times(date, time, minutes, wall)?;
+    with_params(CAL_BASE, &[("action", "TEMPLATE"), ("text", title), ("dates", &cal_dates(start, end))]).ok_or(Res::Failed)
+}
+
+/// Most guests an event may carry (the extension refuses more).
+const MAX_GUESTS: usize = 10;
+
+/// The Calendar values computed once at park time (or at run when there are no guests): the editor URL
+/// (`add=` = guests joined by commas, only when there are guests), UTC start and end, and the `when` text the
+/// review shows. Errors as `cal_url`; more than 10 guests is `Failed`. Pure: the same inputs give the same value.
 pub fn cal_frozen(
-    _title: &str,
-    _date: &str,
-    _time: &str,
-    _minutes: Option<u16>,
-    _guests: &[String],
-    _wall: &dyn WallClock,
+    title: &str,
+    date: &str,
+    time: &str,
+    minutes: Option<u16>,
+    guests: &[String],
+    wall: &dyn WallClock,
 ) -> Result<Frozen, Res> {
-    todo!("7a stub")
+    if guests.len() > MAX_GUESTS {
+        return Err(Res::Failed);
+    }
+    let (start_local, start, end, mins) = cal_times(date, time, minutes, wall)?;
+    let dates = cal_dates(start, end);
+    let add = guests.join(",");
+    let mut params: Vec<(&str, &str)> = vec![("action", "TEMPLATE"), ("text", title), ("dates", &dates)];
+    if !guests.is_empty() {
+        params.push(("add", &add));
+    }
+    let url = with_params(CAL_BASE, &params).ok_or(Res::Failed)?;
+    let length = if mins % 60 == 0 { format!("{} h", mins / 60) } else { format!("{mins} min") };
+    let when = format!("{} for {length}", start_local.format("%a %d %b %Y, %H:%M"));
+    Ok(Frozen { url, start, end, when })
+}
+
+/// Now as a UTC instant (the later one when the local time happens twice); `None` for a time that does not exist.
+pub fn now_utc(wall: &dyn WallClock) -> Option<DateTime<Utc>> {
+    match wall.to_utc(wall.now_local()) {
+        LocalResult::None => None,
+        LocalResult::Single(t) => Some(t),
+        LocalResult::Ambiguous(a, b) => Some(a.max(b)),
+    }
 }
 
 /// today / tomorrow / weekday (next occurrence; same weekday = today if still ahead) / YYYY-MM-DD.
@@ -102,10 +137,6 @@ pub fn command_for(op: OpKind, a: &Action, wall: &dyn WallClock) -> Result<Comma
         (OpKind::DocsOpen, Action::DocsNew { .. }) => Ok(Command::DocsOpen),
         (OpKind::CalendarOpen, Action::CalendarNewEvent { title, date, time, minutes, .. }) => {
             cal_url(title, date, time, *minutes, wall).map(|url| Command::CalOpen { url })
-        }
-        // Interim (7a increment 1): the plain URL, no guests; `cal_frozen` and the approval replace it in increment 3.
-        (OpKind::CalendarSave, Action::CalendarNewEvent { title, date, time, minutes, .. }) => {
-            cal_url(title, date, time, *minutes, wall).map(|url| Command::CalSave { url })
         }
         _ => Err(Res::Failed),
     }
