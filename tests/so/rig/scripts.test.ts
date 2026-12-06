@@ -133,6 +133,13 @@ describe("run.sh (R3)", () => {
     expect(at("caffeinate")).toBeGreaterThan(at("preflight"));
     expect(at("open -n")).toBeGreaterThan(at("caffeinate"));
   });
+  it("background helpers are fully detached, so a caller reading run.sh's output never hangs", () => {
+    const start = c.split("start() {")[1].split("\n}\n")[0];
+    const bg = code("run.sh").split("\n").filter((l) => /&\s*(#.*)?$/.test(l.replace(/2>&1/g, "")) && !/&&\s*(#.*)?$/.test(l));
+    expect(bg.length).toBeGreaterThan(0);
+    for (const l of bg) expect(l, l).toMatch(/<\/dev\/null >\/dev\/null 2>&1 &/);
+    expect(start).toContain("caffeinate -dimsu </dev/null >/dev/null 2>&1 &");
+  });
   it("derives the socket path from the debug identifier in the overlay, nothing hard-coded", () => {
     expect(c).toMatch(/DEBUG_ID=\$\(node -e '[^']*\.identifier\)' "\$OVERLAY"\)/);
     expect(c).toContain('SOCK="$DATA_DIR/so-debug/input.sock"');

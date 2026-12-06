@@ -12,7 +12,7 @@
     { "row": "F5", "tag": "AUTO", "brain": "fake", "phrase": "fake calendar", "checks": ["cal_fields"], "checkParams": { "cal_fields": { "title": "Review", "startHour24": 15, "durationMin": 60 } }, "cleanup": "event", "timeoutMs": 60000 },
     { "row": "F6", "tag": "AUTO", "brain": "fake", "phrase": "fake docs", "checks": ["doc_open"], "checkParams": { "doc_open": { "maxChars": 0 } }, "cleanup": "doc", "timeoutMs": 60000 },
     { "row": "F7", "tag": "AUTO", "brain": "fake", "phrase": "fake chain", "checks": ["cal_fields", "yt_playing"], "checkParams": { "cal_fields": { "title": "Sync", "startHour24": 10, "durationMin": 60 } }, "cleanup": "event", "timeoutMs": 90000 },
-    { "row": "F8", "tag": "AUTO", "brain": "fake", "phrase": "fake play", "interrupt": { "quitAfterMs": 1500, "settleMs": 5000 }, "checks": ["tab_reuse"], "checkParams": { "tab_reuse": { "maxTabs": 1 } }, "timeoutMs": 30000 },
+    { "row": "F8", "tag": "AUTO", "brain": "fake", "phrase": "fake play", "interrupt": { "quitAfterMs": 1500, "settleMs": 2000 }, "checks": ["no_navigation"], "checkParams": { "no_navigation": { "quietMs": 5000 } }, "timeoutMs": 30000 },
     { "row": "F9", "tag": "SPOT", "reason": "the rig must not open pages: the extension popup is a browser-owned page, so a human looks at it" },
     { "row": "F10", "tag": "AUTO", "brain": "fake", "kind": "invariant", "span": ["F2", "F8"], "checks": ["cursor_unmoved", "real_chrome_never_started"], "timeoutMs": 5000 },
     { "row": "V1", "tag": "AUTO", "brain": "real", "label": "debug/CfT/typed", "pre": "none", "phrase": "Play Blinding Lights on YouTube", "runs": 10, "minPasses": 9, "maxMs": 3000, "checks": ["yt_playing"], "timeoutMs": 60000 },

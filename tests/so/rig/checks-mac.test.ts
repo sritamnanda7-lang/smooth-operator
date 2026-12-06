@@ -35,3 +35,19 @@ describe("cleanup.mjs selectors verified on the Mac", () => {
     expect(c).toContain('code: "not_trashed"');
   });
 });
+
+describe("F8: after a mid-task quit, nothing further happens in the test browser", async () => {
+  const { sameTabs } = await import(join(CHECKS, "no_navigation.mjs"));
+  const c = src("no_navigation.mjs");
+  it("passes only when the tab count and every URL are unchanged", () => {
+    expect(sameTabs(["a", "b"], ["a", "b"])).toBe(true);
+    expect(sameTabs(["a"], ["a", "b"])).toBe(false); // new tab
+    expect(sameTabs(["a", "b"], ["a"])).toBe(false); // closed tab
+    expect(sameTabs(["a", "b"], ["a", "c"])).toBe(false); // navigation
+  });
+  it("watches for 5 s by default, never requires a /watch tab, and prints no URLs", () => {
+    expect(c).toContain(": 5000;");
+    expect(c).not.toContain("pagesOn"); // counts every tab, not YouTube /watch tabs
+    expect(c).toMatch(/code: `tabs=\$\{before\.length\}->\$\{after\.length\} changed=/);
+  });
+});

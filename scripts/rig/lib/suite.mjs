@@ -5,7 +5,7 @@ export const TAGS = ["AUTO", "SPOT", "GATE"];
 export const BRAINS = ["fake", "real"];
 export const CLEANUPS = ["event", "doc"];
 /** CDP checks live in checks/<id>.mjs; mac checks are computed from macstate.js snapshots. */
-export const CDP_CHECKS = ["yt_playing", "tab_reuse", "cal_fields", "doc_open", "popup_contrast"];
+export const CDP_CHECKS = ["yt_playing", "tab_reuse", "cal_fields", "doc_open", "popup_contrast", "no_navigation"];
 export const MAC_CHECKS = ["front_is_test_browser", "cursor_unmoved", "clipboard_unchanged", "real_chrome_never_started", "front_unchanged"];
 export const LOG_EXPECTS = ["fast_rule", "asks_question", "unsupported", "opened_or_not_found", "exec_done"];
 export const KINDS = ["phrase", "invariant"];

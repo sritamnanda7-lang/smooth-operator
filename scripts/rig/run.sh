@@ -63,7 +63,7 @@ start() {
   prune_shots
   printf '%s\n' "$ext" > "$RIG/ext-dir"
   : > "$RIG/rig-run"                     # tells the wrapper to open the debug port (rig launches only)
-  caffeinate -dimsu &                    # keeps the Mac awake until `stop` kills it
+  caffeinate -dimsu </dev/null >/dev/null 2>&1 &   # detached: a caller reading our output never waits on it; `stop` kills it
   echo $! > "$PIDFILE"
   # SO_TEST_BROWSER points at the wrapper (debug builds only); the other flags are the step-3/step-4 debug switches.
   local logbefore; logbefore=$(wc -l < "$LOG_FILE" 2>/dev/null | tr -d ' ' || echo 0)
