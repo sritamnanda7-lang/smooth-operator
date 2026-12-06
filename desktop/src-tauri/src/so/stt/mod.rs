@@ -169,7 +169,13 @@ fn fake_brain() -> Option<Arc<dyn SlowRouter>> {
 #[cfg(target_os = "macos")]
 fn configured_browser() -> BrowserId {
     let value = std::env::var(test_browser::ENV_FLAG).ok();
-    test_browser::resolve(value.as_deref(), &crate::so::rules::real::bundle_id_of)
+    let browser = test_browser::resolve(value.as_deref(), &crate::so::rules::real::bundle_id_of);
+    if browser.is_blocked() {
+        log::info!("test_browser=rejected");
+    } else if browser != test_browser::real_chrome() {
+        log::info!("test_browser=active");
+    }
+    browser
 }
 
 #[cfg(not(all(debug_assertions, target_os = "macos")))]

@@ -32,6 +32,8 @@ impl Browser for LinkBrowser {
     }
 }
 
+const CFT_BUNDLE_ID: &str = "com.google.chrome.for.testing";
+
 /// Finds the browser (`BrowserId`, normally "Google Chrome") and opens it with `OpenLauncher` (starts it,
 /// or fronts it). A test browser (debug builds only) has a path: that exact `.app` is opened, and
 /// `/usr/bin/open` fronts it if it is already running.
@@ -41,7 +43,14 @@ pub struct ChromeOpener {
 
 impl ChromeFront for ChromeOpener {
     fn front(&self) -> Result<(), FrontError> {
+        if self.browser.is_blocked() {
+            return Err(FrontError::NotInstalled);
+        }
         if let Some(path) = &self.browser.path {
+            // Chrome for Testing already running: front it by bundle ID, don't relaunch the wrapper.
+            if self.browser.bundle_id == CFT_BUNDLE_ID && OpenLauncher::is_running(CFT_BUNDLE_ID) {
+                return OpenLauncher.open_bundle(CFT_BUNDLE_ID).map_err(|_| FrontError::Failed);
+            }
             return OpenLauncher.open(path).map_err(|_| FrontError::Failed);
         }
         let chrome = SystemCatalog.list().into_iter().find(|a| a.name.eq_ignore_ascii_case("Google Chrome"));
@@ -61,7 +70,10 @@ pub struct BrowserCatalog {
 impl AppCatalog for BrowserCatalog {
     fn list(&self) -> Vec<AppEntry> {
         let mut apps = self.inner.list();
-        if let Some(path) = &self.browser.path {
+        if self.browser.is_blocked() {
+            // Fail closed: a rejected override leaves no Chrome at all (not even the real one).
+            apps.retain(|a| !test_browser::is_chrome_name(&a.name));
+        } else if let Some(path) = &self.browser.path {
             apps.retain(|a| !test_browser::is_chrome_name(&a.name));
             apps.push(AppEntry { name: "Google Chrome".to_string(), path: path.clone(), running: false });
         }

@@ -72,6 +72,10 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test --locked
 
+      - name: Rig release tests (no test-browser code in release builds)
+        working-directory: desktop/src-tauri
+        run: cargo test --locked --release --lib rig_
+
       - name: Clippy gate (our code only, src/so/)
         run: scripts/clippy-ours.sh
 
