@@ -2,22 +2,23 @@
 //! macOS effects for the executor: the real link, Chrome via `OpenLauncher`, the local zone, and the
 //! one place the `Executor` is built (called from `stt::setup`).
 
-use super::executor::{Browser, ChromeFront, Effects, Executor, FrontError};
+use super::executor::{Browser, ChromeFront, FrontError};
 use super::ops::WallClock;
 use super::paste::{FrontApp, KeyPoster, MacPaster};
 use super::test_browser::{self, BrowserId};
 use super::{register, EXEC};
 use crate::input::EnigoState;
 use crate::so::brain::draft::Writer;
-use crate::so::hotkey::SystemClock;
+use crate::so::hotkey::{swallow_set, SystemClock};
 use crate::so::link::commands::LinkState;
 use crate::so::link::protocol::Command;
 use crate::so::link::server::{CmdReply, Link, LinkError};
 use crate::so::rules::apps::{AppCatalog, AppEntry};
 use crate::so::rules::hands::AppLauncher;
 use crate::so::rules::real::{EnigoMediaKeys, OpenLauncher, SystemCatalog};
-use crate::so::safety::activity::{Activity, Ev};
-use crate::so::safety::approval::{Desk, SwallowSet, APPROVAL};
+use crate::so::safety::activity::{file_activity, Activity};
+use crate::so::safety::approval::APPROVAL;
+use crate::so::safety::wire::{wire, Parts, Shared, Wired};
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeZone, Utc};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
@@ -184,47 +185,28 @@ impl FrontApp for ChromeFrontApp {
     }
 }
 
-/// Still inert in 7a increment 4: the activity log and the swallow set arrive with increment 6 (the desk then
-/// also gets its real `busy`). They fail closed: an approval parks and simply expires.
-struct Inert;
-
-impl Activity for Inert {
-    fn record(&self, _ev: Ev, _task: u32, _act: u8, _op: u8, _res: u8) {}
-}
-impl SwallowSet for Inert {
-    fn fill(&self) {}
-    fn empty(&self) {}
-}
-
-/// Builds the one executor with the real effects and registers it so quitting can stop its task.
-/// `None` if the link was not set up (the app then keeps step 4's behaviour).
-pub fn build(app: &AppHandle, browser: BrowserId, writer: Arc<dyn Writer>) -> Option<Arc<Executor>> {
+/// Builds the one executor and its desk with the real effects, the real swallow set and one activity log under
+/// the app data folder, and registers the executor so quitting can stop its task. `None` if the link was not set
+/// up (the app then keeps step 4's behaviour).
+pub fn build(app: &AppHandle, browser: BrowserId, writer: Arc<dyn Writer>) -> Option<Wired> {
     let link = app.try_state::<Arc<Link>>()?.inner().clone();
-    let apps = catalog(&browser);
-    let clock = Arc::new(SystemClock);
-    let desk = Desk::new(APPROVAL, clock.clone(), Arc::new(Inert), Arc::new(Inert), Arc::new(|| false));
-    let front = Arc::new(ChromeFrontApp::new(&browser));
-    let paster = Arc::new(MacPaster {
-        board: None,
-        keys: Arc::new(EnigoPaste { app: app.clone() }),
-        sleep: Arc::new(std::thread::sleep),
-    });
-    let fx = Effects {
+    let app_data = crate::portable::app_data_dir(app).ok()?;
+    let wall = Arc::new(LocalWall);
+    let log: Arc<dyn Activity> = file_activity(&app_data, wall.clone());
+    let parts = Parts {
         browser: Arc::new(LinkBrowser(link)),
-        chrome: Arc::new(ChromeOpener { browser }),
+        chrome: Arc::new(ChromeOpener { browser: browser.clone() }),
         media: Arc::new(EnigoMediaKeys::new(app.clone())),
-        apps,
+        apps: catalog(&browser),
         launcher: Arc::new(OpenLauncher),
-        wall: Arc::new(LocalWall),
-        clock,
+        wall,
+        clock: Arc::new(SystemClock),
         sleep: Arc::new(std::thread::sleep),
         writer,
-        paster,
-        front,
-        log: Arc::new(Inert),
-        desk,
+        paster: Arc::new(MacPaster { board: None, keys: Arc::new(EnigoPaste { app: app.clone() }), sleep: Arc::new(std::thread::sleep) }),
+        front: Arc::new(ChromeFrontApp::new(&browser)),
     };
-    let ex = Executor::new(fx, EXEC);
-    register(ex.clone());
-    Some(ex)
+    let (desk, exec) = wire(parts, Shared { swallow: swallow_set(), log: log.clone() }, APPROVAL, EXEC);
+    register(exec.clone());
+    Some(Wired { exec, desk, log })
 }

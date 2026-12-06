@@ -17,7 +17,10 @@ use crate::so::brain::draft::{BrainWriter, Writer};
 use crate::so::exec::test_browser::{self, BrowserId};
 use crate::so::hotkey::watcher::TalkSink;
 use crate::so::rules::{SlowRouter, TranscriptRouter};
-use crate::so::settings::{self as so_settings, Platform};
+use crate::so::safety::ui::{reshow_on_hide, thread_later, KeyCheckedUi, PanelUi};
+use crate::so::safety::wire::Wired;
+use crate::so::safety::DeskControls;
+use crate::so::settings::{self as so_settings, HotkeyChoice, Platform};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
@@ -108,6 +111,7 @@ pub fn setup(app: &AppHandle) {
     // live manager to on-demand so the mic is open only during a talk.
     real::MicModeSwitch::force_on_demand(&**rec.inner());
     let app_for_hotkey = app.clone();
+    let app_for_controls = app.clone();
     // One real Brain: the plan router and the Docs writer share its providers, limits and key store.
     let real_brain = app_brain(app);
     let writer: Arc<dyn Writer> = Arc::new(BrainWriter::new(real_brain.clone()));
@@ -124,28 +128,52 @@ pub fn setup(app: &AppHandle) {
     let browser = configured_browser();
     let router = fast_router(app, &browser);
     // With a runner, a brain plan with steps is executed; without one (no link, not macOS) step 4's lines stay.
-    let sink = Arc::new(match app_runner(app, browser, writer) {
-        Some(runner) => sink::SpeechSink::with_runner(
-            recorder, transcriber, panel, clock, Arc::new(tap::StaticTap), Arc::new(real::WatcherStopper), hotkey, router, brain, runner,
+    let wired = app_wired(app, browser, writer);
+    let sink = match &wired {
+        Some(w) => sink::SpeechSink::with_runner(
+            recorder, transcriber, panel, clock, Arc::new(tap::StaticTap), Arc::new(real::WatcherStopper), hotkey, router, brain, w.exec.clone(),
         ),
         None => sink::SpeechSink::with_brain(
             recorder, transcriber, panel, clock, Arc::new(tap::StaticTap), Arc::new(real::WatcherStopper), hotkey, router, brain,
         ),
-    });
+    };
+    // The approval controls go on the sink before the key watcher starts and takes it (`talk_sink`).
+    let sink = match wired {
+        Some(w) => attach_controls(sink, w, Arc::new(move || so_settings::load_hotkey(&app_for_controls, Platform::current()))),
+        None => sink,
+    };
+    let sink = Arc::new(sink);
     #[cfg(debug_assertions)]
     start_debug_input(app, &sink);
     let _ = SINK.set(sink);
 }
 
-/// The plan executor (step 6), built once here; its tasks run on the speech delivery thread.
+/// The plan executor with its approval desk and the activity log (step 6, 7a), built once here; its tasks run on
+/// the speech delivery thread.
 #[cfg(target_os = "macos")]
-fn app_runner(app: &AppHandle, browser: BrowserId, writer: Arc<dyn Writer>) -> Option<Arc<dyn crate::so::rules::PlanRunner>> {
-    crate::so::exec::real::build(app, browser, writer).map(|e| e as Arc<dyn crate::so::rules::PlanRunner>)
+fn app_wired(app: &AppHandle, browser: BrowserId, writer: Arc<dyn Writer>) -> Option<Wired> {
+    crate::so::exec::real::build(app, browser, writer)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn app_runner(_app: &AppHandle, _browser: BrowserId, _writer: Arc<dyn Writer>) -> Option<Arc<dyn crate::so::rules::PlanRunner>> {
+fn app_wired(_app: &AppHandle, _browser: BrowserId, _writer: Arc<dyn Writer>) -> Option<Wired> {
     None
+}
+
+/// Puts the real approval controls on the sink: the key watcher's chords and Esc x 2 and the spoken "stop" reach
+/// the desk, the panel side is `PanelUi` on the sink's own `TaggedPanel` (a hide with an approval pending re-shows
+/// its review), and the sink counts its blocked requests into the one activity log. `Arc<dyn Fn..>` = a shared closure.
+fn attach_controls(sink: sink::SpeechSink, w: Wired, hotkey: Arc<dyn Fn() -> HotkeyChoice + Send + Sync>) -> sink::SpeechSink {
+    let panel = sink.tagged_panel();
+    let keys = crate::so::hotkey::swallow_keys();
+    let ui = Arc::new(KeyCheckedUi {
+        inner: PanelUi::new(panel.clone(), thread_later()),
+        incomplete: Arc::new(move || keys.incomplete()),
+    });
+    let (stopper, busy) = (w.exec.clone(), w.exec.clone());
+    let controls = DeskControls::new(w.desk, w.exec, Arc::new(move || stopper.stop()), Arc::new(move || busy.busy()), ui, hotkey);
+    reshow_on_hide(&panel, &controls);
+    sink.with_activity(w.log).with_controls(controls)
 }
 
 /// The AI for talks the fast rules pass through (step 4): Claude and Gemini, the key read from the macOS
