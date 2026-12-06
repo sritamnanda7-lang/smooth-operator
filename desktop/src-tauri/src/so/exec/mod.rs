@@ -68,9 +68,10 @@ pub const EXEC: ExecConfig = ExecConfig {
     cal_wait: Duration::from_secs(32),
 };
 
-/// The only ops that may run in step 6 (and only when `op_risk` is Safe).
+/// The only ops that run so far (and only when `gate(op_risk(..))` is `Run`); the Docs and Calendar ops join in
+/// 7a increments 3 to 5.
 pub const RUNS_NOW: &[OpKind] =
-    &[OpKind::AppOpen, OpKind::AppSwitch, OpKind::MediaKey, OpKind::YoutubePlay, OpKind::DocsOpen, OpKind::CalendarOpen];
+    &[OpKind::AppOpen, OpKind::AppSwitch, OpKind::MediaKey, OpKind::YoutubePlay, OpKind::CalendarSave];
 pub const RESULT_SECS: u64 = 10;
 pub const MAX_DAYS_AHEAD: i64 = 400;
 
@@ -178,6 +179,7 @@ pub const CONNECTING_TEXT: &str = "Connecting to Chrome…";
 pub const BUSY_TEXT: &str = "Still working on the last task";
 const KEYCHAIN_TEXT: &str = "Can't read the Chrome link key from the Keychain. Unlock your Mac and try again.";
 const DOCS_TEXT: &str = "Blank Google Doc opened. Writing the text comes in a later update";
+const CAL_SAVED_TEXT: &str = "Event saved in Google Calendar";
 const CAL_TEXT: &str = "Event filled in, not saved: check it in Chrome";
 const GUESTS_SENTENCE: &str = "Guests are added in a later update";
 const LOGIN_TEXT: &str = "Google needs you in Chrome (sign-in or consent): finish it, then try again";
@@ -201,6 +203,7 @@ pub fn result_text(s: &StepResult, guests_named: bool) -> String {
             }
             DOCS_TEXT
         }
+        Res::Ext(R::Saved) => CAL_SAVED_TEXT,
         Res::Ext(R::NeedsLogin | R::Consent) => LOGIN_TEXT,
         Res::Ext(R::NoAccess) => NO_ACCESS_TEXT,
         Res::Ext(R::Timeout) => "Chrome didn't finish loading: try again",
@@ -224,7 +227,7 @@ pub fn result_text(s: &StepResult, guests_named: bool) -> String {
         | Res::BadResult
         | Res::TooLong
         | Res::Failed
-        | Res::Ext(R::Saved | R::NotFront)
+        | Res::Ext(R::NotFront)
         | Res::Draft(_)
         | Res::Paste(_)
         | Res::Skipped

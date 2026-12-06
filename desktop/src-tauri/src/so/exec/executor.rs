@@ -7,7 +7,7 @@ use super::ops::{command_for, WallClock};
 use super::paste::{FrontApp, Paster};
 use super::{metrics, result_text, ExecConfig, Res, StepResult, BUSY_TEXT, CONNECTING_TEXT, RESULT_SECS, RUNS_NOW};
 use crate::so::brain::draft::Writer;
-use crate::so::brain::plan::{op_risk, ops_of, step_line, Action, MediaArg, OpKind, Risk, Step, MAX_STEPS};
+use crate::so::brain::plan::{op_risk, ops_of, step_line, Action, MediaArg, OpKind, Step, MAX_STEPS};
 use crate::so::hotkey::watcher::Clock;
 use crate::so::link::commands::LinkState;
 use crate::so::link::protocol::{Command, ResultCode};
@@ -20,6 +20,7 @@ use crate::so::rules::router::{NEXT_TEXT, NO_ACCESSIBILITY_TEXT, PLAY_PAUSE_TEXT
 use crate::so::rules::PlanRunner;
 use crate::so::safety::activity::Activity;
 use crate::so::safety::approval::{ApprovalId, Desk, Grant};
+use crate::so::safety::risk::{gate, Gate};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -131,6 +132,8 @@ fn valid(op: OpKind, r: ResultCode) -> bool {
     use ResultCode::*;
     if op == OpKind::YoutubePlay {
         r != EditorOpen
+    } else if op == OpKind::CalendarSave {
+        matches!(r, Saved | NeedsLogin | NoAccess | Timeout | BadCmd | Busy | Unsafe | Cancelled | Error)
     } else {
         matches!(r, EditorOpen | NeedsLogin | NoAccess | Timeout | BadCmd | Busy | Unsafe | Cancelled | Error)
     }
@@ -212,7 +215,7 @@ impl Executor {
                 };
                 let ms = self.fx.clock.now().saturating_duration_since(began).as_millis() as u64;
                 metrics::exec(if sr.res.ok() { 1 } else { 2 }, op_code(sr.op), sr.res.code(), ms, t.retries);
-                let go_on = sr.res == Res::NotYet || (sr.res.ok() && tail != Tail::NeedsOk);
+                let go_on = (sr.res == Res::NotYet || sr.res.ok()) && tail != Tail::NeedsOk;
                 done.push(sr);
                 texts.push(text);
                 if !go_on {
@@ -268,7 +271,7 @@ impl Executor {
         };
         let tail = match ops.get(1..) {
             Some(rest) if !rest.is_empty() => {
-                if rest.iter().any(|op| op_risk(*op, a) != Risk::Safe) {
+                if rest.iter().any(|op| gate(op_risk(*op, a)) != Gate::Run) {
                     Tail::NeedsOk
                 } else {
                     Tail::Deferred
@@ -277,21 +280,23 @@ impl Executor {
             _ => Tail::None,
         };
         let mut extra: Option<String> = None;
-        let res = if op_risk(first, a) != Risk::Safe {
-            Res::Refused
-        } else if !RUNS_NOW.contains(&first) {
-            extra = Some(format!("Not available yet: {}", step_line(a)));
-            Res::NotYet
-        } else {
-            match first {
+        // `gate(op_risk(..))` is the one place a risk becomes run / park / refuse. Parking needs the desk
+        // (7a increment 3): until then a step that needs the user's OK is handed back as `Refused`.
+        let res = match gate(op_risk(first, a)) {
+            Gate::Park | Gate::Refuse => Res::Refused,
+            Gate::Run if !RUNS_NOW.contains(&first) => {
+                extra = Some(format!("Not available yet: {}", step_line(a)));
+                Res::NotYet
+            }
+            Gate::Run => match first {
                 OpKind::AppOpen | OpKind::AppSwitch | OpKind::MediaKey => {
                     let (res, text) = self.local(first, a);
                     extra = text;
                     res
                 }
-                OpKind::YoutubePlay | OpKind::DocsOpen | OpKind::CalendarOpen => self.web(t, first, a),
+                OpKind::YoutubePlay | OpKind::CalendarSave => self.web(t, first, a),
                 _ => Res::Failed,
-            }
+            },
         };
         let sr = StepResult { op: first, res };
         let guests = matches!(a, Action::CalendarNewEvent { guests, .. } if !guests.is_empty());
@@ -338,13 +343,13 @@ impl Executor {
     /// Link state, then Chrome to the front once per task, then wait for the extension to connect.
     /// NotPaired, PortBusy and KeychainError come first: Chrome is not touched for them.
     fn prepare(&self, t: &mut Task<'_>) -> Result<(), Res> {
-        let gate = |s: LinkState| match s {
+        let link_ok = |s: LinkState| match s {
             LinkState::NotPaired => Err(Res::NotPaired),
             LinkState::PortBusy => Err(Res::PortBusy),
             LinkState::KeychainError => Err(Res::KeychainError),
             LinkState::Connected | LinkState::NotFound => Ok(s),
         };
-        let mut state = gate(self.fx.browser.link_state())?;
+        let mut state = link_ok(self.fx.browser.link_state())?;
         if !t.fronted {
             self.fx.chrome.front().map_err(|e| match e {
                 FrontError::NotInstalled => Res::ChromeMissing,
@@ -367,20 +372,20 @@ impl Executor {
                 said = true;
             }
             (self.fx.sleep)(self.cfg.poll.max(Duration::from_millis(1)).min(self.cfg.link_wait - waited));
-            state = gate(self.fx.browser.link_state())?;
+            state = link_ok(self.fx.browser.link_state())?;
         }
         Ok(())
     }
 
     /// One web op with its retries. Retry only on not-sent (link NotConnected / Busy) and ext `busy`;
-    /// idempotent ops (YouTube, calendar) also on ext timeout / error and link Timeout / Lost.
+    /// idempotent ops (YouTube only: Save and docs_open may have happened once sent) also on ext timeout / error and link Timeout / Lost.
     /// `docs_open` never repeats once it may have made a document.
     fn web(&self, t: &mut Task<'_>, op: OpKind, a: &Action) -> Res {
         let cmd = match command_for(op, a, &*self.fx.wall) {
             Ok(c) => c,
             Err(r) => return r,
         };
-        let idempotent = op != OpKind::DocsOpen;
+        let idempotent = op == OpKind::YoutubePlay; // Save and docs_open may have happened once sent
         let base = if op == OpKind::YoutubePlay { self.cfg.yt_wait } else { self.cfg.page_wait };
         loop {
             if let Some(h) = self.halted(t) {

@@ -454,8 +454,8 @@ pub fn ops_of(a: &Action) -> &'static [OpKind] {
         Action::OpenUrl { .. } => &[OpenUrl],
         Action::WebSearch { .. } => &[WebSearch],
         Action::YoutubePlay { .. } => &[YoutubePlay],
-        Action::DocsNew { .. } => &[DocsOpen, DocsPaste],
-        Action::CalendarNewEvent { .. } => &[CalendarOpen, CalendarSave],
+        Action::DocsNew { .. } => &[DocsDraft, DocsOpen, DocsPaste],
+        Action::CalendarNewEvent { .. } => &[CalendarSave],
     }
 }
 

@@ -103,6 +103,10 @@ pub fn command_for(op: OpKind, a: &Action, wall: &dyn WallClock) -> Result<Comma
         (OpKind::CalendarOpen, Action::CalendarNewEvent { title, date, time, minutes, .. }) => {
             cal_url(title, date, time, *minutes, wall).map(|url| Command::CalOpen { url })
         }
+        // Interim (7a increment 1): the plain URL, no guests; `cal_frozen` and the approval replace it in increment 3.
+        (OpKind::CalendarSave, Action::CalendarNewEvent { title, date, time, minutes, .. }) => {
+            cal_url(title, date, time, *minutes, wall).map(|url| Command::CalSave { url })
+        }
         _ => Err(Res::Failed),
     }
 }

@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: FSL-1.1-MIT
 //! Risk is set by code only. `op_risk` is the one table; `gate` is the only place a risk becomes
 //! Run / Park / Refuse. `brain/plan.rs` re-exports `OpKind`, `op_risk` and `risk_of`.
-//! 7a stub: `OpKind::CalendarOpen` and the step-6 `op_risk`/`risk_of` bodies stay until the tests move.
 
-#![allow(dead_code)] // 7a stub: wired in later increments; remove when implemented
-
-use crate::so::brain::plan::{Action, Risk};
+use crate::so::brain::plan::{ops_of, Action, Risk};
+use crate::so::rules::phrase::normalise;
 
 /// One thing the executor does for a step. A step is a list of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,46 +15,49 @@ pub enum OpKind {
     DocsDraft,
     DocsOpen,
     DocsPaste,
-    /// Step 6 only: retired by 7a (the plan's list has no `CalendarOpen`).
+    /// Step 6 only: no action lists it any more (`ops_of`); removed together with `Command::CalOpen`
+    /// when the extension drops `cal_open` (7a increment 5).
     CalendarOpen,
     CalendarSave,
     OpenUrl,
     WebSearch,
 }
 
-/// Risk of one op. Exhaustive `match`: a new op cannot compile without a risk.
-/// (Stub: still the step-6 table; 7a makes DocsOpen Approve.)
+/// Risk of one op. Exhaustive `match` (it must name every variant, so a new op cannot compile
+/// without a risk): opening the Doc and pasting need the user's OK; Save needs it only with guests.
 pub fn op_risk(op: OpKind, a: &Action) -> Risk {
     match op {
-        OpKind::DocsPaste => Risk::Approve,
-        OpKind::CalendarSave => risk_of(a),
+        OpKind::DocsOpen | OpKind::DocsPaste => Risk::Approve,
+        OpKind::CalendarSave => match a {
+            Action::CalendarNewEvent { guests, .. } if !guests.is_empty() => Risk::Approve,
+            _ => Risk::Safe,
+        },
         OpKind::AppOpen
         | OpKind::AppSwitch
         | OpKind::MediaKey
         | OpKind::YoutubePlay
         | OpKind::DocsDraft
-        | OpKind::DocsOpen
         | OpKind::CalendarOpen
         | OpKind::OpenUrl
         | OpKind::WebSearch => Risk::Safe,
     }
 }
 
-/// Risk comes from the action kind (and guests) only; never from text the model wrote.
-/// (Stub: the step-6 body. 7a: the highest `op_risk` over `ops_of(a)`.)
+/// Risk comes from the action kind (and guests) only; never from text the model wrote: the highest
+/// `op_risk` over the action's ops (Blocked > Approve > Safe).
 pub fn risk_of(a: &Action) -> Risk {
-    match a {
-        Action::DocsNew { .. } => Risk::Approve,
-        Action::CalendarNewEvent { guests, .. } if !guests.is_empty() => Risk::Approve,
-        Action::OpenApp { .. }
-        | Action::SwitchApp { .. }
-        | Action::Media { .. }
-        | Action::OpenUrl { .. }
-        | Action::WebSearch { .. }
-        | Action::YoutubePlay { .. }
-        | Action::CalendarNewEvent { .. } => Risk::Safe,
-    }
+    let rank = |r: Risk| match r {
+        Risk::Safe => 0,
+        Risk::Approve => 1,
+        Risk::Blocked => 2,
+    };
+    ops_of(a).iter().map(|op| op_risk(*op, a)).fold(Risk::Safe, |top, r| if rank(r) > rank(top) { r } else { top })
 }
+
+// `CalendarOpen` is only matched in shipped code, never built; this reference keeps it compiled without an allow.
+const _: () = {
+    let _ = OpKind::CalendarOpen;
+};
 
 /// What the executor does with a risk: run it, park it for approval, or hand it back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,8 +67,12 @@ pub enum Gate {
     Refuse,
 }
 
-pub fn gate(_r: Risk) -> Gate {
-    todo!("7a stub")
+pub fn gate(r: Risk) -> Gate {
+    match r {
+        Risk::Safe => Gate::Run,
+        Risk::Approve => Gate::Park,
+        Risk::Blocked => Gate::Refuse,
+    }
 }
 
 /// Spoken-command block list (whole words after `rules::phrase::normalise`).
@@ -99,8 +104,17 @@ pub const BLOCK_TERMS: &[&str] = &[
     "sign me in",
 ];
 
-pub fn blocked_request(_text: &str) -> bool {
-    todo!("7a stub")
+/// True if the cleaned text contains a block term as whole words ("buyer" and "blogin" do not match).
+pub fn blocked_request(text: &str) -> bool {
+    let n = normalise(text);
+    BLOCK_TERMS.iter().any(|term| {
+        n.match_indices(term).any(|(i, _)| {
+            let end = i + term.len();
+            let before_ok = i == 0 || n.as_bytes().get(i - 1) == Some(&b' ');
+            let after_ok = end == n.len() || n.as_bytes().get(end) == Some(&b' ');
+            before_ok && after_ok
+        })
+    })
 }
 
 pub const BLOCKED_TEXT: &str = "I can't pay, buy, transfer money or log in: please do that yourself";

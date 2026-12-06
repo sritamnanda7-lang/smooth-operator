@@ -27,12 +27,14 @@ use crate::so::hotkey::watcher::{Clock, TalkSink};
 use crate::so::brain::metrics as brain_metrics;
 use crate::so::rules::{metrics as rules_metrics, PassThrough, PlanRunner, Route, SlowRouter, TranscriptRouter, THINKING_TEXT};
 use crate::so::panel::{self, Kind, Line, PanelAction, PanelOut, PanelPayload, TaggedPanel};
+use crate::so::safety::activity::{Activity, Ev};
+use crate::so::safety::risk::{blocked_request, BLOCKED_TEXT};
 use crate::so::safety::Controls;
 use crate::so::settings::HotkeyChoice;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const MODEL_MISSING_TEXT: &str = "Speech model not downloaded: open Settings → Models";
@@ -131,8 +133,7 @@ pub struct SpeechSink {
     /// typed phrase (which takes a newer `talk` number) never renumbers a speech talk in progress.
     speech: Arc<AtomicU64>,
     clock: Arc<dyn Clock>,
-    /// Only the typed-phrase input (debug builds) needs it.
-    #[cfg(debug_assertions)]
+    /// The typed-phrase input (debug builds) and `with_activity` use it.
     delivery: Arc<Delivery>,
 }
 
@@ -147,6 +148,8 @@ struct Delivery {
     /// Step 6: runs a plan's steps. `None` = the step-4 "Plan, not run" lines.
     runner: Option<Arc<dyn PlanRunner>>,
     panel: Arc<TaggedPanel>,
+    /// 7a: where the sink's own events (a blocked request) are counted. Set once by `with_activity`.
+    activity: OnceLock<Arc<dyn Activity>>,
 }
 
 impl Delivery {
@@ -165,6 +168,18 @@ impl Delivery {
         }
         let heard = Line::new(heard_line(text), Kind::Info);
         let mut lines = vec![heard.clone()];
+        // The block list comes first: no fast rule, no brain, nothing runs (outcome 9).
+        if blocked_request(text) {
+            let ms = self.clock.now().saturating_duration_since(stopped_at).as_millis() as u64;
+            rules_metrics::fast_rule(9, ms);
+            if let Some(log) = self.activity.get() {
+                log.record(Ev::Blocked, talk as u32, 0, 0, 0);
+            }
+            lines.push(Line::new(BLOCKED_TEXT, Kind::Warn));
+            self.panel.show(talk, PanelPayload::new(lines));
+            schedule_hide(&self.panel, talk);
+            return;
+        }
         match self.router.route(text, stopped_at) {
             Route::Handled(extra) => lines.extend(extra),
             Route::PassThrough => {
@@ -261,6 +276,7 @@ impl SpeechSink {
             brain,
             runner,
             panel: panel.clone(),
+            activity: OnceLock::new(),
         });
         let worker = Worker {
             rec: recorder,
@@ -287,7 +303,6 @@ impl SpeechSink {
             talk,
             speech: Arc::new(AtomicU64::new(0)),
             clock,
-            #[cfg(debug_assertions)]
             delivery,
         }
     }
@@ -325,6 +340,13 @@ impl SpeechSink {
         Self::build(recorder, transcriber, panel, clock, tap, stopper, hotkey, router, Some(brain), Some(runner))
     }
 
+    /// 7a: the activity log for the sink's own events (a blocked request: `Ev::Blocked`). Integers only.
+    /// Without it nothing is counted. (`OnceLock` = a cell that can be filled once.)
+    pub fn with_activity(self, a: Arc<dyn Activity>) -> Self {
+        let _ = self.delivery.activity.set(a);
+        self
+    }
+
     /// 7a: where `Chord` and `StopRequest` go (straight from `on_event`, not through the `so-speech` queue).
     /// Stub: not wired yet.
     #[allow(dead_code)] // 7a stub: used when wired
@@ -349,6 +371,7 @@ impl SpeechSink {
 // so/mod.rs: this reference avoids a dead-code warning without an allow.
 const _: () = {
     let _ = SpeechSink::new;
+    let _ = SpeechSink::with_activity; // wired by the app in 7a increment 6
 };
 
 impl TalkSink for SpeechSink {
