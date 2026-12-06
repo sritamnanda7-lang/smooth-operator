@@ -4,7 +4,7 @@
 
 use super::config::valid_model;
 use super::http::{with_retry, RETRY};
-use super::keys::{ApiKey, KeyStore};
+use super::keys::{ApiKey, KeyError, KeyStore};
 use super::metrics;
 use super::plan::{self, action_code, BrainOutput, Reject, Step};
 use super::prompt::{self, MAX_TRANSCRIPT_CHARS};
@@ -41,6 +41,8 @@ const BAD_REPLY_TEXT: &str = "The AI's reply wasn't usable: try again";
 const HOUR_LIMIT_TEXT: &str = "AI limit for this hour reached";
 const IN_FLIGHT_TEXT: &str = "Still thinking about the last one";
 const KEYCHAIN_TEXT: &str = "Can't read the AI key from Keychain";
+/// FQ14: the Keychain "Allow access" dialog is probably still open.
+const KEYCHAIN_WAIT_TEXT: &str = "Allow Keychain access in the dialog, then try again";
 const FAILED_TEXT: &str = "AI request failed: model or settings problem";
 
 /// Calls in flight and the start times of calls in the last hour (the spend guard).
@@ -139,6 +141,7 @@ impl Brain {
         let secret: ApiKey = match self.keys.get(p) {
             Ok(Some(k)) => k,
             Ok(None) => return (Outcome::warn(3, NO_KEY_TEXT), pcode),
+            Err(KeyError::Waiting) => return (Outcome::warn(16, KEYCHAIN_WAIT_TEXT), pcode),
             Err(_) => return (Outcome::warn(13, KEYCHAIN_TEXT), pcode),
         };
         let Some(provider) = self.providers.iter().find(|x| x.id() == p) else {

@@ -148,7 +148,8 @@ fn app_brain(app: &AppHandle) -> Arc<dyn SlowRouter> {
     let app = app.clone();
     Arc::new(Brain::new(
         vec![Arc::new(ClaudeProvider::new()), Arc::new(GeminiProvider::new())],
-        Arc::new(keys::KeyringStore::new(keys::service())),
+        // A Keychain read that waits on the macOS "Allow access" dialog gives up after `KEY_WAIT` (FQ14).
+        Arc::new(keys::TimedKeys::new(Arc::new(keys::KeyringStore::new(keys::service())), keys::KEY_WAIT)),
         Arc::new(move || config::load_choice(&app)),
         Arc::new(crate::so::hotkey::SystemClock),
         Arc::new(std::thread::sleep),
