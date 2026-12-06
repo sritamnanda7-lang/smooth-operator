@@ -2,10 +2,12 @@
 //! Step 7a static checks X2, X3, X4, X5, X6 (scoped to `so/safety` and `paste.rs`), X10, X11. Read files only; never
 //! compile app code. Same style as step6_checks.rs.
 //! Run: `cargo test --manifest-path tests/strip-checks/Cargo.toml --test step7a_checks`.
-//! Numbers match draft/step-7a-plan.md (Rev 4), "Static". X1, X7-X9 come with their increments (5, 6).
+//! Numbers match draft/step-7a-plan.md (Rev 4), "Static". X7 comes with the end of 7a. Increment 6 adds X1, X8, X9, T1 and the
+//! wiring checks W1-W7 at the end of this file (review inc3 S5, inc4 N7).
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
@@ -273,4 +275,254 @@ fn x10_scanner_ignores_comments() {
 fn x11_debug_input_never_reaches_controls_or_the_desk() {
     let code = file_code(DEBUG_INPUT);
     assert_none("rules/debug_input.rs touches the safety layer", hits(code, &["Controls", "Desk", "safety::", "ChordKey", "swallow"]));
+}
+
+
+// =====================================================================================================
+// Increment 6: wiring (W1-W7), tray (T1), core files (X1), extension + Tauri surface (X8, X9)
+// =====================================================================================================
+const REAL: &str = "desktop/src-tauri/src/so/exec/real.rs";
+const TRAY: &str = "desktop/src-tauri/src/tray.rs";
+const SINK: &str = "desktop/src-tauri/src/so/stt/sink.rs";
+/// The branch base (main's merge of the brain fix). `01cd8b1` (cookie/url RUSTSEC bump) came in after it by merge.
+const BRANCH_BASE: &str = "d012450";
+const STEP6: &str = "step-6";
+
+#[path = "common/lock_allow.rs"]
+mod lock_allow;
+
+fn git(args: &[&str]) -> std::process::Output {
+    Command::new("git").args(args).current_dir(root()).output().expect("run git")
+}
+fn require_ref(r: &str) {
+    let o = git(&["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]);
+    assert!(o.status.success(), "git ref {r} not found: run `git fetch --tags` (and fetch full history)");
+}
+fn git_text(args: &[&str]) -> String {
+    let o = git(args);
+    assert!(o.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).to_string()
+}
+/// Shipped code lines (comments and `#[cfg(test)]` items dropped) of every .rs under `so/`, with their file.
+fn so_code() -> Vec<(String, usize, String)> {
+    rust_code(SO)
+}
+fn hits_in(code: &[(String, usize, String)], files: &[&str], needles: &[&str]) -> Vec<String> {
+    code.iter()
+        .filter(|(f, _, l)| files.iter().any(|x| f.ends_with(x)) && needles.iter().any(|n| l.contains(n)))
+        .map(|(f, i, l)| format!("{f}:{i}: {}", l.trim()))
+        .collect()
+}
+
+#[test]
+fn inc6_scanners_can_fail() {
+    let code = vec![("a/real.rs".to_string(), 1usize, "let d = Desk::new(a, b, Arc::new(Inert), c, Arc::new(|| false));".to_string())];
+    assert_eq!(hits_in(&code, &["real.rs"], &["Inert", "|| false"]).len(), 1);
+    assert!(hits_in(&code, &["wire.rs"], &["Inert"]).is_empty(), "other files are not scanned");
+    assert!(p(REAL).is_file() && p(TRAY).is_file() && p(SINK).is_file());
+}
+
+// ---- W1-W7: `real.rs` no longer wires inert pieces (review inc3 S5 / inc4 N7) ----
+#[test]
+fn w1_real_rs_has_no_inert_effects_and_no_constant_false_busy() {
+    let bad = hits_in(&so_code(), &["so/exec/real.rs"], &["Inert", "|| false", "||false"]);
+    assert_none("real.rs still wires an `Inert` log/swallow set or `busy = || false` (A9 would break: review inc3 S5)", bad);
+    let all = hits(so_code(), &["struct Inert"]);
+    assert_none("an `Inert` stand-in type is left in so/", all);
+}
+
+#[test]
+fn w2_the_desks_busy_reads_the_executor() {
+    let h = hits_in(&so_code(), &["so/exec/real.rs", "so/safety/wire.rs"], &[".busy()", "Executor::busy"]);
+    assert!(!h.is_empty(), "the code that builds the desk (real.rs or safety/wire.rs) must give it a `busy` that calls Executor::busy (A9)");
+}
+
+#[test]
+fn w3_the_desk_gets_the_one_shared_hotkey_swallow_set() {
+    let h: Vec<String> = hits(so_code(), &["swallow_set()"]).into_iter().filter(|h| !h.contains("hotkey/mod.rs")).collect();
+    assert!(!h.is_empty(), "nothing outside hotkey/mod.rs passes `swallow_set()` to the desk: the real keys would never be swallowed");
+}
+
+#[test]
+fn w4_the_real_controls_exist_and_the_sink_gets_them() {
+    let ctl: Vec<String> = hits(so_code(), &["DeskControls::new("]);
+    assert!(!ctl.is_empty(), "no shipped code builds `DeskControls`: chords and Esc x 2 would reach nothing");
+    let sink: Vec<String> = hits(so_code(), &[".with_controls("]);
+    assert!(!sink.is_empty(), "no shipped code calls `.with_controls(`: the watcher and the spoken stop reach no `Controls`");
+    let ui = hits(so_code(), &["PanelUi::new(", "reshow_on_hide("]);
+    assert!(ui.len() >= 2, "the panel side (ControlsUi over the sink's TaggedPanel, and the re-show on hide) is not wired: {ui:?}");
+}
+
+#[test]
+fn w5_one_file_activity_under_app_data_and_the_startup_prune_runs_once() {
+    let news: Vec<String> = hits(so_code(), &["FileActivity::new("]);
+    assert_eq!(news.len(), 1, "exactly one FileActivity is built (it prunes at construction, so two would prune twice): {news:?}");
+    let dir: Vec<String> = hits(so_code(), &["activity_dir(", "file_activity("]).into_iter().filter(|h| !h.contains("safety/activity.rs")).collect();
+    assert!(!dir.is_empty(), "the wiring must build the log under `<app data>/activity` (activity_dir / file_activity)");
+    let prunes: Vec<String> = hits(so_code(), &["prune("]).into_iter().filter(|h| !h.contains("safety/activity.rs")).collect();
+    assert_none("prune called outside activity.rs (the startup prune is FileActivity::new's)", prunes);
+}
+
+#[test]
+fn w6_the_executor_and_the_desk_share_one_log_value() {
+    let code = so_code();
+    let wire_like: Vec<&(String, usize, String)> = code.iter().filter(|(f, _, _)| f.ends_with("so/exec/real.rs") || f.ends_with("so/safety/wire.rs")).collect();
+    let text: String = wire_like.iter().map(|x| x.2.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("Desk::new(") && text.contains("Executor::new("), "the desk and the executor are built together in real.rs/wire.rs");
+    assert!(!text.contains("log: Arc::new("), "the executor's `log:` must be the shared log value, not a fresh one");
+}
+
+#[test]
+fn w7_no_new_helper_thread_name_and_no_unnamed_thread_in_safety_or_exec() {
+    // M8 (plan (p)): the only threads are the ones reviewed. A new name needs a review and an entry here.
+    const KNOWN: [&str; 16] = [
+        "so-resume", "so-prune", "so-draft", "so-debug-input", "so-approval", "so-key-forwarder", "so-token-read", "so-keyget", "so-hotkey-watcher",
+        "so-mic-ready", "so-speech", "so-inject", "so-talk-timer", "so-transcribe", "so-panel-hide", "so-clear-hide",
+    ];
+    let mut unknown = vec![];
+    for (f, i, l) in so_code() {
+        if let Some(at) = l.find(".name(\"") {
+            let rest = &l[at + 7..];
+            let name = rest.split('"').next().unwrap_or("");
+            if !KNOWN.contains(&name) {
+                unknown.push(format!("{f}:{i}: {name}"));
+            }
+        }
+    }
+    assert_none("thread name not in the reviewed list (an idle or new thread needs review)", unknown);
+    let unnamed: Vec<String> = hits(rust_code(SAFETY), &["thread::spawn("]).into_iter().chain(hits(rust_code(EXEC), &["thread::spawn("])).collect();
+    assert_none("unnamed std::thread::spawn in so/safety or so/exec (use Builder with a name)", unnamed);
+}
+
+// ---- T1: the tray item, both layouts, above Quit; the sink's panel is shared ----
+fn balanced(src: &str, open_at: usize) -> String {
+    let (mut depth, mut end) = (0i32, open_at);
+    for (i, c) in src[open_at..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = open_at + i + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    src[open_at..end].to_string()
+}
+
+#[test]
+fn t1_tray_adds_the_clear_item_above_quit_in_both_layouts_through_the_so_function() {
+    let src = no_comment_lines(&read(TRAY));
+    assert!(src.contains("clear_menu_item("), "tray.rs must create the item with `so::safety::activity::clear_menu_item(app)`");
+    assert!(src.contains("so::safety::activity"), "tray.rs must reach it through `so::safety::activity`");
+    assert!(!src.contains("so_clear_activity") && !src.contains("CLEAR_MENU_ID") && !src.contains("Clear activity log"), "no id or text of our own in tray.rs: they live in activity.rs");
+    let body = fn_body(&src, "fn build_menu(");
+    // the binding: `let <name> = ...clear_menu_item(app)?;`
+    let line = body.lines().find(|l| l.contains("clear_menu_item(")).expect("clear_menu_item( inside build_menu");
+    let name = line.trim().strip_prefix("let ").and_then(|r| r.split(|c: char| c == ' ' || c == ':' || c == '=').next()).expect("`let <name> = clear_menu_item(...)`").trim_start_matches("mut ").to_string();
+    let needle = format!("&{name}");
+    let mut arrays = vec![];
+    let mut from = 0;
+    while let Some(i) = body[from..].find("Menu::with_items(") {
+        let open = from + i + "Menu::with_items".len();
+        arrays.push(balanced(&body, open));
+        from = open;
+    }
+    assert_eq!(arrays.len(), 2, "two menu layouts (busy, idle) are expected in build_menu");
+    for (n, a) in arrays.iter().enumerate() {
+        let (quit, clear, settings) = (a.find("&quit_i"), a.find(&needle), a.find("&settings_i"));
+        let (quit, clear, settings) = (quit.unwrap_or_else(|| panic!("layout {n}: no &quit_i")), clear.unwrap_or_else(|| panic!("layout {n}: no {needle}")), settings.expect("&settings_i"));
+        assert!(settings < clear && clear < quit, "layout {n}: the clear item goes after Settings and above Quit");
+        let between = a[clear + needle.len()..quit].replace("&separator()?", "").replace([',', ' ', '\n', '\t'], "");
+        assert!(between.is_empty(), "layout {n}: only a separator may sit between the clear item and Quit, got {between:?}");
+    }
+}
+
+#[test]
+fn t1_the_tray_diff_is_small_and_only_adds() {
+    require_ref("so-strip-base");
+    let n = git_text(&["diff", "--numstat", "so-strip-base", "--", TRAY]);
+    let cols: Vec<&str> = n.split_whitespace().collect();
+    assert!(cols.len() >= 3, "tray.rs must differ from so-strip-base (it gains the clear item)");
+    let (add, del): (u32, u32) = (cols[0].parse().unwrap_or(999), cols[1].parse().unwrap_or(999));
+    assert!(add >= 2 && add <= 12, "tray.rs adds ~5 lines (plan FQ2), got +{add}");
+    assert!(del <= 2, "tray.rs should only add lines, got -{del}");
+}
+
+// ---- X1: core files and Cargo files ----
+#[test]
+fn x1_the_only_core_file_changed_since_step_6_is_tray_rs() {
+    require_ref(STEP6);
+    let mut changed: Vec<String> = git_text(&["diff", "--name-only", "--diff-filter=ACDMR", STEP6, "--", "desktop/src-tauri/src", "desktop/src", "desktop/src-tauri/Cargo.toml", "desktop/package.json"]).lines().map(String::from).collect();
+    changed.extend(git_text(&["ls-files", "--others", "--exclude-standard", "--", "desktop/src-tauri/src", "desktop/src", "desktop/src-tauri/Cargo.toml"]).lines().map(String::from));
+    let mut core: Vec<String> = changed.into_iter().filter(|f| !f.starts_with("desktop/src-tauri/src/so/") && !f.starts_with("desktop/src/so/")).collect();
+    core.sort();
+    core.dedup();
+    assert_eq!(core, vec![TRAY.to_string()], "core files changed since {STEP6} (Y7 passed: no lib.rs arm; only tray.rs, FQ2)");
+}
+
+#[test]
+fn x1_gate_9_core_list_is_the_fifteen_known_files_plus_tray_rs_and_under_1500_lines() {
+    require_ref("so-strip-base");
+    let o = Command::new("bash").args(["scripts/fork-size.sh", "--base", "so-strip-base"]).current_dir(root()).output().expect("run fork-size.sh");
+    let out = String::from_utf8_lossy(&o.stdout).to_string(); // exit 1 at 16/15 is the approved breach (FQ2): read the list, not the exit code
+    let mut files: Vec<String> = out.lines().filter(|l| l.contains(" +  ") && l.contains(" -  ")).filter_map(|l| l.split_whitespace().last().map(String::from)).collect();
+    files.sort();
+    let mut want: Vec<String> = [
+        "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/src/catalog/mod.rs", "desktop/src-tauri/src/commands/mod.rs", "desktop/src-tauri/src/lib.rs",
+        "desktop/src-tauri/src/managers/model.rs", "desktop/src-tauri/src/managers/transcription.rs", "desktop/src-tauri/src/settings.rs",
+        "desktop/src-tauri/src/shortcut/handy_keys.rs", "desktop/src/App.tsx", "desktop/src/bindings.ts", "desktop/src/components/Sidebar.tsx",
+        "desktop/src/components/onboarding/OnboardingFlow.tsx", "desktop/src/components/onboarding/onboardingStore.ts", "desktop/src/hooks/useLanguageDetector.ts",
+        "desktop/src/stores/modelStore.ts", TRAY,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    want.sort();
+    assert_eq!(files, want, "gate 9 list (fork-size.sh --base so-strip-base): the 15 known core files + tray.rs = 16 (founder-approved breach FQ2)\n{out}");
+    let added: u32 = out.lines().find_map(|l| l.strip_prefix("added lines:")).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse().ok()).expect("added lines line");
+    assert!(added < 1500, "added lines {added} (limit 1500)");
+}
+
+#[test]
+fn x1_cargo_toml_is_identical_and_cargo_lock_differs_only_by_the_approved_audit_bump_vs_the_branch_base() {
+    require_ref(BRANCH_BASE);
+    let same = git(&["diff", "--quiet", BRANCH_BASE, "--", "desktop/src-tauri/Cargo.toml"]);
+    assert!(same.status.success(), "desktop/src-tauri/Cargo.toml differs from the branch base {BRANCH_BASE}");
+    let old = git_text(&["show", &format!("{BRANCH_BASE}:desktop/src-tauri/Cargo.lock")]);
+    let new = read("desktop/src-tauri/Cargo.lock");
+    let (removed, added) = lock_allow::diff_outside_approved_strict(&old, &new);
+    assert!(removed.is_empty() && added.is_empty(), "Cargo.lock differs from {BRANCH_BASE} beyond the approved audit bump (01cd8b1: cookie/url/form_urlencoded): removed {removed:?}, added {added:?}");
+    assert_eq!(lock_allow::top_level(&old), lock_allow::top_level(&new));
+}
+
+// ---- X8, X9: the extension and the Tauri surface did not widen in 7a ----
+#[test]
+fn x8_extension_manifest_permissions_are_unchanged_since_step_6() {
+    require_ref(STEP6);
+    let old: serde_json::Value = serde_json::from_str(&git_text(&["show", &format!("{STEP6}:chrome-extension/manifest.json")])).expect("step-6 manifest is JSON");
+    let new: serde_json::Value = serde_json::from_str(&read("chrome-extension/manifest.json")).expect("manifest is JSON");
+    for k in ["permissions", "host_permissions", "optional_permissions", "optional_host_permissions", "content_scripts", "content_security_policy", "externally_connectable", "web_accessible_resources", "background", "key"] {
+        assert_eq!(old.get(k), new.get(k), "manifest `{k}` changed since {STEP6}");
+    }
+    assert_eq!(old, new, "the manifest differs from {STEP6} (7a changes no manifest key)");
+}
+
+#[test]
+fn x9_csp_capabilities_permissions_and_command_count_are_unchanged_since_step_6() {
+    require_ref(STEP6);
+    let old: serde_json::Value = serde_json::from_str(&git_text(&["show", &format!("{STEP6}:desktop/src-tauri/tauri.conf.json")])).expect("json");
+    let new: serde_json::Value = serde_json::from_str(&read("desktop/src-tauri/tauri.conf.json")).expect("json");
+    assert_eq!(old["app"]["security"], new["app"]["security"], "app.security (CSP, isolation) changed since {STEP6}");
+    let d = git(&["diff", "--quiet", STEP6, "--", "desktop/src-tauri/capabilities", "desktop/src-tauri/permissions", "desktop/src-isolation"]);
+    assert!(d.status.success(), "capabilities / permissions / isolation page changed since {STEP6}");
+    let count = |text: &str| text.matches("tauri::command").count();
+    let old_n: usize = git_text(&["grep", "-h", "tauri::command", STEP6, "--", "desktop/src-tauri/src"]).lines().map(|l| count(l)).sum();
+    let mut files = vec![];
+    walk(&p("desktop/src-tauri/src"), &mut files);
+    let new_n: usize = files.iter().filter(|f| f.extension().is_some_and(|x| x == "rs")).map(|f| count(&fs::read_to_string(f).unwrap_or_default())).sum();
+    assert_eq!(old_n, new_n, "a Tauri command was added or removed since {STEP6} (7a adds none)");
 }

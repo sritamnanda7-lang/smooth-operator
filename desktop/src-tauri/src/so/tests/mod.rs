@@ -68,3 +68,8 @@ mod exec_draft_tests;
 #[cfg(target_os = "macos")]
 mod exec_paste_tests;
 mod safety_review_eval_tests;
+// Step 7a increment 6 (wiring). `wire_seam_tests` is gated off until the builder adds the seams it names
+// (see its header); the tester removes the `cfg` then. `wire_pieces_tests` runs now.
+mod wire_pieces_tests;
+#[cfg(any())]
+mod wire_seam_tests;

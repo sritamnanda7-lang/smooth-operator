@@ -287,7 +287,8 @@ fn s07_no_core_file_changed_and_cargo_toml_and_lock_identical_to_step_5() {
     let others = git_top(&["ls-files", "--others", "--exclude-standard", "--", "desktop/src-tauri/src", "desktop/src", "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock"]);
     let mut changed = changed;
     changed.extend(String::from_utf8_lossy(&others.stdout).lines().map(String::from));
-    let core: Vec<&String> = changed.iter().filter(|f| !f.starts_with("desktop/src-tauri/src/so/") && !f.starts_with("desktop/src/so/")).collect();
+    // 7a (FQ2, founder-approved gate 9 breach): `tray.rs` gains the "Clear activity log" item. Step7a_checks X1 pins it as the only core file.
+    let core: Vec<&String> = changed.iter().filter(|f| !f.starts_with("desktop/src-tauri/src/so/") && !f.starts_with("desktop/src/so/") && f.as_str() != "desktop/src-tauri/src/tray.rs").collect();
     assert!(core.is_empty(), "core files changed (gate 9): {core:?}");
     let old = git_top(&["show", &format!("{BASE_TAG}:desktop/src-tauri/Cargo.lock")]);
     assert!(old.status.success(), "git show {BASE_TAG}:Cargo.lock failed");
