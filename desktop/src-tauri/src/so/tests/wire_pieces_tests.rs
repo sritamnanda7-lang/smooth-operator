@@ -65,8 +65,10 @@ fn swallow_inner() {
     // expiry
     desk.park(docs_parked());
     clock.set(elapsed_ms(&clock) + 601_000);
-    assert!(desk.expire_due());
-    assert!(keys.entries().is_empty(), "emptied by expiry");
+    // Either this call expires it, or the desk's own expiry thread got there first (race, like review inc 4 SF4):
+    // in both cases the approval is gone and the set is empty.
+    let _ = desk.expire_due();
+    wait("emptied by expiry", || desk.parked().is_none() && keys.entries().is_empty());
     // the hotkey changes while filled: the set follows
     desk.park(docs_parked());
     keys.set_target(HotkeyChoice::RightCmd);

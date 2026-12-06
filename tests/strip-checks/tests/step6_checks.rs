@@ -462,12 +462,12 @@ fn s11_step5_checks_edit_is_only_the_s06_manifest_and_s08_lock_tests_with_an_exa
     let rel = "tests/strip-checks/tests/step5_checks.rs";
     let diff = String::from_utf8_lossy(&git_top(&["diff", "-U0", BASE_TAG, "--", rel]).stdout).to_string();
     let src = fs::read_to_string(p(rel)).unwrap();
-    // s06 (manifest) and s08 (lock allowlist for the founder-approved audit bump, 2026-12-06) are the only edits allowed.
-    let allowed = [fn_lines(&src, "s06_manifest_is_mv3_with_a_key_two_permissions_and_nothing_risky"), fn_lines(&src, "s08_cargo_lock_gains_exactly_five_packages_and_changes_no_old_one")];
+    // s06 (manifest) and s08 (lock allowlist for the founder-approved audit bump, 2026-12-06) and s10 (tray.rs allowed: 7a FQ2, founder-approved 16/15 gate 9 breach, 2026-11-20) are the only edits allowed.
+    let allowed = [fn_lines(&src, "s06_manifest_is_mv3_with_a_key_two_permissions_and_nothing_risky"), fn_lines(&src, "s08_cargo_lock_gains_exactly_five_packages_and_changes_no_old_one"), fn_lines(&src, "s10_only_the_three_approved_handy_core_files_change_since_step_4")];
     let outside = hunks_outside(&diff, &allowed);
     assert!(outside.is_empty(), "step5_checks.rs changed outside s06/s08 (new-file lines {outside:?}); allowed {allowed:?}");
     let count = |c: char| diff.lines().filter(|l| l.starts_with(c) && !l.starts_with("+++") && !l.starts_with("---")).count();
     assert_eq!((count('+'), count('-')), (S5_ADDED, S5_REMOVED), "the exact edit size is pinned: another line needs a reviewer");
 }
-const S5_ADDED: usize = 10; // s06 manifest edit (7) + s08 lock allowlist (3)
+const S5_ADDED: usize = 12; // s06 manifest edit (7) + s08 lock allowlist (3) + s10 tray.rs allowance (2, 7a FQ2)
 const S5_REMOVED: usize = 10; // s06 manifest edit (6) + s08 lock allowlist (4)

@@ -522,6 +522,8 @@ fn s11_only_the_three_approved_handy_core_files_change_since_step_3() {
         .iter()
         .filter(|f| !f.starts_with("desktop/src-tauri/src/so/") && !f.starts_with("desktop/src/so/"))
         .filter(|f| !allowed.contains(&f.as_str()))
+        // 7a FQ2 (founder-approved 16/15 gate 9 breach, 2026-11-20): tray.rs gains the "Clear activity log" item.
+        .filter(|f| f.as_str() != "desktop/src-tauri/src/tray.rs")
         .collect();
     assert!(core.is_empty(), "Handy core files changed beyond the three approved (gate 9 breach): {core:?}");
 }
