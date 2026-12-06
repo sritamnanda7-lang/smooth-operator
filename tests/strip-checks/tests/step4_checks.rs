@@ -607,7 +607,11 @@ fn d6_step_3_and_earlier_test_files_are_unchanged_since_the_step_3_tag() {
     // (step 4 plan U8 adds BrainSection to GeneralPane, which the old list would reject).
     // step3_checks.rs: S3/R7 now diff the step-2..step-3 range only (step 4 legitimately changes those core files).
     // strip_checks.rs (step 6): t05 gains `host@file` scoped allowlist entries (see d6_strip_checks_edit_is_only_the_scoped_allowlist).
-    let allowed = ["desktop/src-tauri/src/so/tests/mod.rs", "tests/so/settings-ui.test.ts", "tests/strip-checks/tests/step3_checks.rs", "tests/strip-checks/tests/strip_checks.rs"];
+    let allowed = ["desktop/src-tauri/src/so/tests/mod.rs", "tests/so/settings-ui.test.ts", "tests/strip-checks/tests/step3_checks.rs", "tests/strip-checks/tests/strip_checks.rs",
+        // 7a (s11 precedent, plan "s6 check edits"): hotkey_tests.rs Enter/Esc "never dirty" became chord cases.
+        "desktop/src-tauri/src/so/tests/hotkey_tests.rs",
+        // 7a plan (h): "stop" is now the Stop fast command, not a pass-through.
+        "desktop/src-tauri/src/so/tests/rules_tests.rs"];
     let bad: Vec<&String> = changed.iter().filter(|f| !allowed.contains(&f.as_str())).collect();
     assert!(bad.is_empty(), "earlier-step tests were edited or deleted: {bad:?}");
 }
