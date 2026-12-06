@@ -5,7 +5,7 @@ import { pagesOn, shotOnFail } from "./_cdp.mjs";
 export const id = "doc_open";
 
 /** params: {maxChars?: number (default 0)}. */
-export async function check({ context }, params = {}) {
+export async function runCheck({ context }, params = {}) {
   const pages = pagesOn(context, "docs.google.com", /^\/document\/d\/[\w-]+\/edit/);
   if (pages.length === 0) return { pass: false, code: "no_doc_tab" };
   const n = await pages[0].evaluate(() => {

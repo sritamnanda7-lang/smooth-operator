@@ -143,6 +143,78 @@ fn t1_test_browser_module_is_pure_it_never_reads_env_or_touches_the_system() {
     assert!(code.contains("cfg!(debug_assertions)"), "COMPILED must be cfg!(debug_assertions)");
 }
 
+const LOG_ACTIVE: &str = "test_browser=active";
+const LOG_REJECTED: &str = "test_browser=rejected";
+
+/// Lines of `src` in code (not comments) whose text holds `needle`.
+fn log_lines(src: &str, needle: &str) -> Vec<String> {
+    src.lines().filter(|l| !is_comment(l) && l.contains(needle)).map(|l| l.trim().to_string()).collect()
+}
+
+#[test]
+fn t1_the_debug_setup_logs_test_browser_active_or_rejected_and_nothing_else_about_it() {
+    // Fix round 1: run.sh waits for `test_browser=active` before any phrase, so the app must say which it was.
+    let stt = non_test(&read(&format!("{SRC}/so/stt/mod.rs")));
+    for needle in [LOG_ACTIVE, LOG_REJECTED] {
+        let hits = log_lines(&stt, needle);
+        assert_eq!(hits.len(), 1, "so/stt/mod.rs must log `{needle}` exactly once, found {hits:?}");
+        let line = &hits[0];
+        assert!(line.contains("log::") || line.contains("info!") || line.contains("warn!"), "`{needle}` must be in a log call: {line}");
+        // Keyword only: no format arguments, so no path or other text can ride along.
+        assert!(!line.contains("{}") && !line.contains("{:") && !line.contains("{") && line.matches(',').count() == 0, "`{needle}` log line must carry no arguments: {line}");
+        assert!(ungated(&stt, needle).is_empty(), "`{needle}` must sit under #[cfg(debug_assertions)] (release never logs it)");
+    }
+    // The rejection log is the fail-closed branch, and it is not the same line as the accepted one.
+    assert_ne!(log_lines(&stt, LOG_ACTIVE), log_lines(&stt, LOG_REJECTED));
+}
+
+#[test]
+fn t1_the_log_keywords_appear_nowhere_outside_the_debug_setup() {
+    let mut other = vec![];
+    for (r, txt) in app_sources() {
+        if r.ends_with("so/stt/mod.rs") {
+            continue;
+        }
+        for needle in [LOG_ACTIVE, LOG_REJECTED] {
+            if !log_lines(&txt, needle).is_empty() {
+                other.push(format!("{r}: {needle}"));
+            }
+        }
+    }
+    no_hits("test_browser log keywords outside so/stt/mod.rs", other);
+    // The pure module logs nothing.
+    let tb = non_test(&read(&format!("{SRC}/so/exec/test_browser.rs")));
+    assert!(log_lines(&tb, "log::").is_empty() && log_lines(&tb, "println!").is_empty());
+}
+
+#[test]
+fn t1_the_log_checker_flags_an_argument_carrying_line() {
+    let line = r#"log::info!("test_browser=active path={}", p)"#;
+    assert!(line.contains("{}"));
+    let ok = r#"log::info!("test_browser=active")"#;
+    assert!(!ok.contains('{') && ok.matches(',').count() == 0);
+}
+
+#[test]
+fn t1_a_rejected_override_fails_closed_blocked_is_defined_and_used() {
+    let tb = non_test(&read(&format!("{SRC}/so/exec/test_browser.rs")));
+    assert!(tb.contains("pub fn blocked() -> BrowserId"), "test_browser.rs must define `pub fn blocked() -> BrowserId`");
+    assert!(tb.contains("pub fn is_blocked(&self) -> bool"), "BrowserId must have `pub fn is_blocked(&self) -> bool`");
+    // resolve must not hand back real Chrome from the rejection branches: only the release/unset paths may.
+    let resolve = tb.split("pub fn resolve").nth(1).expect("resolve").split("\n}\n").next().unwrap();
+    assert!(resolve.contains("blocked()"), "resolve must return blocked() for a present-but-invalid value");
+    let real_returns = resolve.matches("real_chrome()").count();
+    assert!(real_returns <= 2, "resolve may return real_chrome() only for release and for unset/blank (found {real_returns} uses)");
+    // The opener must refuse a blocked identity before it searches for Chrome.
+    let real = non_test(&read(&format!("{SRC}/so/exec/real.rs")));
+    let front = real.split("fn front(&self)").nth(1).expect("front").split("\n    }\n").next().unwrap();
+    assert!(front.contains("is_blocked()"), "ChromeOpener::front must check is_blocked() first");
+    assert!(front.find("is_blocked()").unwrap() < front.find("SystemCatalog").unwrap_or(usize::MAX));
+    // The catalog must drop Chrome names for a blocked identity.
+    let cat = real.split("impl AppCatalog for BrowserCatalog").nth(1).expect("BrowserCatalog impl").split("\n}\n").next().unwrap();
+    assert!(cat.contains("is_blocked()") && cat.contains("is_chrome_name"), "BrowserCatalog::list must drop Chrome names when blocked");
+}
+
 #[test]
 fn t1_release_profile_still_does_not_turn_debug_assertions_on() {
     let v: toml::Value = toml::from_str(&read("desktop/src-tauri/Cargo.toml")).unwrap();

@@ -53,7 +53,19 @@ describe("macstate.js (static promises)", () => {
   it("never reads clipboard text into a string", () => {
     for (const bad of ["stringForType", "propertyListForType", "readObjectsForClasses", "pasteboardItems", "stringValue", "NSString.alloc", "initWithData"]) expect(code.includes(bad), bad).toBe(false);
     expect(code).toContain("dataForType");
-    expect(code).toContain("CC_SHA256");
+    expect(code).toContain("CCHmac");
+    expect(code).toContain("kCCHmacAlgSHA256");
+    expect(code).not.toContain("CC_SHA256");
+  });
+  it("keys the digest with a per-run salt passed as an argument, and refuses to run without one", () => {
+    expect(code).toMatch(/function run\(argv\)/);
+    expect(code).toMatch(/argv\[0\]/);
+    expect(code).toMatch(/salt\.length < 16/);
+    expect(code).toMatch(/throw new Error/);
+    // The salt is never printed and never written down by the script.
+    const out = code.split("JSON.stringify(")[1] ?? "";
+    expect(out).not.toContain("salt");
+    expect(src).toMatch(/osascript -l JavaScript scripts\/rig\/macstate\.js <salt>/);
   });
   it("prints only front, cursor, clip count/digest and a timestamp", () => {
     const out = code.split("JSON.stringify(")[1] ?? "";

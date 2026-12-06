@@ -114,6 +114,17 @@ export function lintSource(src, { file = "check.mjs" } = {}) {
     const br = new RegExp("\\[\\s*[\"'`]" + name + "[\"'`]\\s*\\]", "g");
     for (const m of code.matchAll(br)) add(m.index, "forbidden-call", '["' + name + '"] is not read-only');
   }
+  // Not only calls: reading a forbidden method as a value (const f = page.click), destructuring it
+  // (const { click } = page), or passing it around (.bind/.call/.apply, Reflect) lets it be called out of sight.
+  const alt = [...FORBIDDEN_CALLS, ...FORBIDDEN_PROPS].join("|");
+  for (const m of code.matchAll(new RegExp("\\.\\s*(?:" + FORBIDDEN_CALLS.join("|") + ")\\b(?!\\s*\\()", "g"))) {
+    add(m.index, "forbidden-access", m[0].trim() + " read as a value (not a call) is not read-only");
+  }
+  for (const m of code.matchAll(new RegExp("\\{[^{}]*\\b(?:" + alt + ")\\b[^{}]*\\}\\s*(?:=(?![=>])|\\)\\s*=>)", "g"))) {
+    add(m.index, "destructure", "destructuring a forbidden name (" + m[0].slice(0, 30).replace(/\s+/g, " ") + ")");
+  }
+  for (const m of code.matchAll(/\bReflect\b/g)) add(m.index, "reflect", "Reflect can call a forbidden method indirectly");
+  for (const m of code.matchAll(/\.\s*(?:bind|call|apply)\s*\(/g)) add(m.index, "indirect-call", m[0].trim() + " can call a forbidden method indirectly");
   for (const prop of FORBIDDEN_PROPS) {
     for (const m of code.matchAll(new RegExp("\\.\\s*" + prop + "\\b", "g"))) add(m.index, "input-device", "." + prop + " is an input device");
   }

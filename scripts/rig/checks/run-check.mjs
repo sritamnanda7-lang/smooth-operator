@@ -12,9 +12,9 @@ if (!IDS.includes(id ?? "")) {
 const t0 = Date.now();
 let out;
 try {
-  const { check } = await import("./" + id + ".mjs");
+  const mod = await import("./" + id + ".mjs");
   const ctx = await connect();
-  out = await check(ctx, raw ? JSON.parse(raw) : {});
+  out = await mod.runCheck(ctx, raw ? JSON.parse(raw) : {});
 } catch (e) {
   out = { pass: false, inconclusive: true, code: "error:" + String(e.message).slice(0, 60).replace(/[\r\n]/g, " ") };
 }

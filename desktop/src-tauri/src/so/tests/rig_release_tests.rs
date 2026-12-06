@@ -3,8 +3,8 @@
 //! step 3's I8 (`rules_release_tests.rs`), in its own file because the step-3 test files are frozen (step-4 check d6).
 use std::path::PathBuf;
 
-/// Strings that must never be in a release binary: the rig's env flag.
-const FORBIDDEN: [&str; 1] = ["SO_TEST_BROWSER"];
+/// Strings that must never be in a release binary: the rig's env flag and its two debug-only log keywords.
+const FORBIDDEN: [&str; 3] = ["SO_TEST_BROWSER", "test_browser=active", "test_browser=rejected"];
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
@@ -17,6 +17,8 @@ fn leaks(bytes: &[u8]) -> Vec<&'static str> {
 #[test]
 fn the_byte_search_finds_the_planted_flag_and_stays_quiet_on_clean_bytes() {
     assert_eq!(leaks(b"xx SO_TEST_BROWSER=/Applications/x.app yy"), vec!["SO_TEST_BROWSER"]);
+    assert_eq!(leaks(b"a test_browser=active b"), vec!["test_browser=active"]);
+    assert_eq!(leaks(b"a test_browser=rejected b"), vec!["test_browser=rejected"]);
     assert!(leaks(b"Heard: nothing to see, Google Chrome, com.google.Chrome").is_empty());
 }
 

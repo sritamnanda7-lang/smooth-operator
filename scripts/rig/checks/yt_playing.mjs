@@ -19,7 +19,7 @@ const read = () => {
 };
 
 /** params: {allowMuted?: boolean, expectPaused?: boolean, notVideoId?: string}. Returns {pass, code, videoId}. */
-export async function check({ context }, params = {}) {
+export async function runCheck({ context }, params = {}) {
   const pages = pagesOn(context, "www.youtube.com", /^\/(watch|shorts\/)/);
   if (pages.length === 0) return { pass: false, code: "no_watch_tab" };
   const page = pages[0];

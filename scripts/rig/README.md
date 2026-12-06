@@ -16,4 +16,4 @@ Runs the scriptable manual rows on a Mac with a test browser and a test Google a
 Setup: `cd scripts/rig && npm ci --ignore-scripts` (playwright-core pinned exactly; no browser download).
 
 Unverified until the Mac (spike S2): the page selectors in `checks/*.mjs` and `checks/cleanup.mjs`, the JXA digest in
-`macstate.js`, `open --env`, and the log path in `run.sh`. F9 needs the extension popup already open: the rig may not open pages.
+`macstate.js` (pass a per-run salt: `osascript -l JavaScript macstate.js <salt>`), `open --env`, and the log path in `run.sh`. F9 needs the extension popup already open: the rig may not open pages.

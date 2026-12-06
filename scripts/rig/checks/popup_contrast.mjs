@@ -5,7 +5,7 @@ import { shotOnFail } from "./_cdp.mjs";
 
 export const id = "popup_contrast";
 
-export async function check({ context }) {
+export async function runCheck({ context }) {
   const page = context.pages().find((p) => /^chrome-extension:\/\/[a-p]{32}\/popup\.html/.test(p.url()));
   if (!page) return { pass: false, inconclusive: true, code: "popup_not_open" };
   const c = await page.evaluate(() => {

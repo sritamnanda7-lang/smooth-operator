@@ -1,24 +1,35 @@
 // SPDX-License-Identifier: FSL-1.1-MIT
 // The ONLY rig module that may change a page (plan R4, done-when 7). Allowlisted operations, each refused unless
-// the signed-in Google account is the test account named in SO_RIG_TEST_ACCOUNT (an email; never printed, never
+// exactly one Google account is signed in and it is the test account named in SO_RIG_TEST_ACCOUNT (an email; never printed, never
 // stored). lint-readonly.mjs exempts exactly this file name and rejects any check that imports it.
 //
 // UNVERIFIED SELECTORS: written without a Mac or a signed-in test browser. They are the first thing to confirm in
 // spike S2 (see scripts/rig/README.md). A wrong selector gives INCONCLUSIVE ("selector_not_found"), never a click
 // somewhere else: every click is on a role+name locator scoped to the one page found by URL.
 import { connect, pagesOn } from "./_cdp.mjs";
+import { TEST_ACCOUNT_RE, exactlyOneAccount, isAccountZeroUrl, isTestIdentity } from "../lib/account.mjs";
 
+const DOC_EDIT = /^\/document\/(?:u\/\d+\/)?d\/[\w-]+\/edit/;
 export const OPS = ["discard_event", "trash_doc", "verify_day_empty"];
 
-/** True only if the account page shows the test account's email. Opens one scratch tab and closes it. */
+/**
+ * True only if exactly ONE Google account is signed in and it is the test account. (1) A probe of /u/1/ must
+ * be bounced back (a second account would keep it). (2) The account control on myaccount.google.com must name
+ * exactly the address in SO_RIG_TEST_ACCOUNT: text elsewhere on the page does not count. Opens scratch tabs, closes them.
+ */
 export async function confirmTestAccount(context, email = process.env.SO_RIG_TEST_ACCOUNT ?? "") {
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return false;
+  if (!TEST_ACCOUNT_RE.test(email)) return false;
   const page = await context.newPage();
   try {
-    await page.goto("https://myaccount.google.com/personal-info", { waitUntil: "domcontentloaded", timeout: 20000 });
-    const url = new URL(page.url());
-    if (url.hostname !== "myaccount.google.com") return false; // redirected to a sign-in page
-    return await page.evaluate((e) => document.body.innerText.toLowerCase().includes(e.toLowerCase()), email);
+    await page.goto("https://calendar.google.com/calendar/u/1/r", { waitUntil: "domcontentloaded", timeout: 20000 });
+    if (!exactlyOneAccount(page.url())) return false;
+    await page.goto("https://myaccount.google.com/", { waitUntil: "domcontentloaded", timeout: 20000 });
+    if (new URL(page.url()).hostname !== "myaccount.google.com") return false; // redirected to a sign-in page
+    const label = await page.evaluate(() => {
+      const el = document.querySelector('a[aria-label^="Google Account"], button[aria-label^="Google Account"]');
+      return el ? el.getAttribute("aria-label") : "";
+    });
+    return isTestIdentity(label, email);
   } catch {
     return false;
   } finally {
@@ -26,25 +37,30 @@ export async function confirmTestAccount(context, email = process.env.SO_RIG_TES
   }
 }
 
+/** Open pages the cleanup may touch: right host and path, and only the first account's (/u/0/). */
+function zeroPagesOn(context, host, pathRe) {
+  return pagesOn(context, host, pathRe).filter((p) => isAccountZeroUrl(p.url()));
+}
+
 async function discardEvent(context) {
-  const pages = pagesOn(context, "calendar.google.com", /eventedit|render/);
+  const pages = zeroPagesOn(context, "calendar.google.com", /eventedit|render/);
   if (pages.length === 0) return { pass: true, code: "no_editor_open" };
   for (const page of pages) {
     await page.getByRole("button", { name: /^close$/i }).first().click({ timeout: 5000 });
     const discard = page.getByRole("button", { name: /^discard$/i });
     if (await discard.count()) await discard.first().click({ timeout: 5000 });
   }
-  return { pass: pagesOn(context, "calendar.google.com", /eventedit/).length === 0, code: "editor_closed" };
+  return { pass: zeroPagesOn(context, "calendar.google.com", /eventedit/).length === 0, code: "editor_closed" };
 }
 
 async function trashDoc(context) {
-  const pages = pagesOn(context, "docs.google.com", /^\/document\/d\/[\w-]+\/edit/);
+  const pages = zeroPagesOn(context, "docs.google.com", DOC_EDIT);
   if (pages.length === 0) return { pass: true, code: "no_doc_open" };
   for (const page of pages) {
     await page.getByRole("menuitem", { name: /^file$/i }).click({ timeout: 5000 });
     await page.getByRole("menuitem", { name: /move to trash/i }).click({ timeout: 5000 });
   }
-  return { pass: pagesOn(context, "docs.google.com", /^\/document\/d\/[\w-]+\/edit/).length === 0, code: "doc_trashed" };
+  return { pass: zeroPagesOn(context, "docs.google.com", DOC_EDIT).length === 0, code: "doc_trashed" };
 }
 
 /** params: {y, m, d} integers (local date of the test event). Counts event chips on the day view. */

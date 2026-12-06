@@ -16,7 +16,7 @@ APP="$DESKTOP/src-tauri/target/debug/bundle/macos/SO Debug.app"
 [ "$CERT" = "SO Debug" ] || { echo "build-debug: refusing: certificate must be SO Debug" >&2; exit 2; }
 
 # The overlay must say what we expect before we build with it.
-ID_IN_FILE=$(node -p "require('$DESKTOP/$OVERLAY').identifier")
+ID_IN_FILE=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).identifier)' "$DESKTOP/$OVERLAY")
 [ "$ID_IN_FILE" = "$DEBUG_ID" ] || { echo "build-debug: $OVERLAY identifier is '$ID_IN_FILE', expected $DEBUG_ID" >&2; exit 2; }
 
 if ! security find-identity -p codesigning 2>/dev/null | grep -q "\"$CERT\""; then

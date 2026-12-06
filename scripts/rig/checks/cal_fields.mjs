@@ -11,7 +11,7 @@ const readFields = () => {
 };
 
 /** params: {title: string, startHour24?: number, durationMin?: number (60)}. Titles/times are compared, never returned. */
-export async function check({ context }, params = {}) {
+export async function runCheck({ context }, params = {}) {
   const pages = pagesOn(context, "calendar.google.com", /\/(r\/)?eventedit|\/render/);
   if (pages.length === 0) return { pass: false, code: "no_editor_tab" };
   const f = await pages[0].evaluate(readFields);

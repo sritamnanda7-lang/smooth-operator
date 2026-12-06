@@ -40,6 +40,35 @@ describe("calls that act on the page or browser are rejected", () => {
   });
 });
 
+describe("forbidden names are flagged without a call too (review fix round 1)", () => {
+  it("property access that is not a call", () => {
+    expect(rules(`const f = page.click;`)).toContain("forbidden-access");
+    expect(rules(`const f = page?.goto;`)).toContain("forbidden-access");
+    expect(rules(`const f = page\n  .fill;`)).toContain("forbidden-access");
+    expect(rules(`handlers.push(page.locator("a").click);`)).toContain("forbidden-access");
+  });
+  it("bind, call and apply", () => {
+    flagged(`await page.click.call(page, "x");`);
+    flagged(`const f = page.fill.bind(page);`);
+    flagged(`f.apply(page, ["x"]);`);
+    flagged(`Function.prototype.call.call(g, page);`);
+  });
+  it("Reflect", () => {
+    expect(rules(`Reflect.apply(page.click, page, ["x"]);`)).toContain("reflect");
+    expect(rules(`const g = Reflect.get(page, "click");`)).toContain("reflect");
+  });
+  it("destructuring a forbidden name, in a declaration, an assignment and a parameter", () => {
+    expect(rules(`const { click } = page;`)).toContain("destructure");
+    expect(rules(`const { click: c, fill } = page.locator("a");`)).toContain("destructure");
+    expect(rules(`let g; ({ goto: g } = page);`)).toContain("destructure");
+    expect(rules(`const h = ({ keyboard }) => keyboard;`)).toContain("destructure");
+  });
+  it("harmless destructuring, object literals and reads stay clean", () => {
+    clean(`const { url, title } = info;\nconst o = { a: 1, b: 2 };\nconst n = list.length;`);
+    clean(`const t = await page.title();\nconst u = page.url();\nconst c = await page.locator("a").count();`);
+  });
+});
+
 describe("evaluate", () => {
   it("allows a read-only page function", () => {
     clean(`const r = await page.evaluate(() => { const v = document.querySelector("video"); return v ? v.paused : null; });`);

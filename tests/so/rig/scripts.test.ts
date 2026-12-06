@@ -2,7 +2,7 @@
 // Rig scripts: static promises of the shell tooling, the CLIs, and the dependency pin. The shell scripts need a Mac to
 // run; here they are parsed (bash -n) and read for the safety properties the plan promises (R1, R3, R6, R8, T4).
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -21,7 +21,8 @@ describe("every rig shell script", () => {
       expect(read(f).split("\n").slice(0, 3).join("\n")).toContain("SPDX-License-Identifier: FSL-1.1-MIT");
       expect(read(f)).toContain("set -euo pipefail");
       execFileSync("bash", ["-n", join(RIG, f)]);
-      expect(execFileSync("stat", ["-c", "%a", join(RIG, f)]).toString().trim()).toMatch(/^[75][57][57]$/);
+      // Portable: fs.statSync, not GNU `stat -c` (macOS has BSD stat).
+      expect((statSync(join(RIG, f)).mode & 0o777).toString(8)).toMatch(/^[75][57][57]$/);
     });
     it(`${f}: works with the bash 3.2 that macOS ships (no mapfile, no associative arrays)`, () => {
       expect(code(f)).not.toMatch(/\bmapfile\b|\breadarray\b|declare -A|\$\{[^}]*,,\}|\$\{[^}]*\^\^\}/);
@@ -61,7 +62,8 @@ describe("browser.sh (R1)", () => {
   });
   it("reads the port from DevToolsActivePort and quits by CfT bundle id only", () => {
     expect(c).toContain("DevToolsActivePort");
-    expect(c).toContain('tell application id \\"$CFT_ID\\" to quit');
+    expect(c).toContain('lsappinfo find "bundleid=$CFT_ID"');
+    expect(c).toContain("kill -TERM");
     expect(c).not.toMatch(/"com\.google\.Chrome"|killall|pkill|Google Chrome\.app/);
   });
   it("uses no flag that weakens the browser or hides the autoplay question (S1)", () => {
@@ -115,7 +117,7 @@ describe("run.sh (R3)", () => {
     expect(at("open -n")).toBeGreaterThan(at("caffeinate"));
   });
   it("derives the socket path from the debug identifier in the overlay, nothing hard-coded", () => {
-    expect(c).toMatch(/DEBUG_ID=\$\(node -p "require\('\$OVERLAY'\)\.identifier"\)/);
+    expect(c).toMatch(/DEBUG_ID=\$\(node -e '[^']*\.identifier\)' "\$OVERLAY"\)/);
     expect(c).toContain('SOCK="$DATA_DIR/so-debug/input.sock"');
     expect(c).toContain('DATA_DIR="$HOME/Library/Application Support/$DEBUG_ID"');
     expect(c).not.toMatch(/com\.sritamnanda\.smoothoperator\.debug/);
@@ -125,12 +127,65 @@ describe("run.sh (R3)", () => {
     expect(c).toContain("SO_BRAIN_FAKE=");
     expect(c).toContain('--env SO_TEST_BROWSER="$TEST_BROWSER_APP"');
   });
+  it("passes repo paths to node as argv, never pasted into JavaScript source", () => {
+    for (const f of ["run.sh", "build-debug.sh", "speech.sh"]) {
+      expect(code(f), f).not.toMatch(/require\('\$|require\("\$|node -p /);
+      expect(code(f), f).not.toMatch(/node -e "[^"]*\$/);
+    }
+    expect(c).toMatch(/node -e '[^']*process\.argv\[1\][^']*' "\$OVERLAY"/);
+  });
+  it("front only brings forward Chrome for Testing, the wrapper or the debug app, with open -b", () => {
+    const front = c.split("front() {")[1].split("\n}\n")[0];
+    expect(front).toContain('"$CFT_ID"|"$WRAPPER_ID"|"$DEBUG_ID") open -b "$id"');
+    expect(front).toMatch(/\*\)[^\n]*exit 2/);
+    expect(front).not.toContain("REAL_CHROME_ID");
+    expect(c).toContain('WRAPPER_ID="com.sritamnanda.smoothoperator.testbrowser"');
+  });
+  it("no Apple events at all: no osascript, so no Automation prompt (quit is by process id)", () => {
+    expect(c).not.toMatch(/osascript|tell application/);
+    expect(code("browser.sh")).not.toMatch(/osascript|tell application/);
+    const quit = c.split("quit_app() {")[1].split("\n}\n")[0];
+    expect(quit).toContain('pid_of "$DEBUG_ID"');
+    expect(quit).toContain("kill -TERM");
+    expect(c).toContain("lsappinfo info -only pid");
+  });
+  it("a failed or aborted start ends the run (trap on EXIT after preflight, cleared on success)", () => {
+    const start = c.split("start() {")[1].split("\n}\n")[0];
+    expect(start).toMatch(/trap '[^']*stop[^']*' EXIT/);
+    expect(start.indexOf("trap '")).toBeGreaterThan(start.indexOf("preflight"));
+    expect(start.indexOf("trap '")).toBeLessThan(start.indexOf(': > "$RIG/rig-run"'));
+    expect(start.indexOf("trap '")).toBeLessThan(start.indexOf("caffeinate"));
+    expect(start).toContain("trap - EXIT");
+  });
+  it("start waits for test_browser=active before any phrase and aborts on rejected or silence", () => {
+    const start = c.split("start() {")[1].split("\n}\n")[0];
+    expect(start).toContain("test_browser=(active|rejected)");
+    expect(start).toMatch(/\[ "\$seen" = "test_browser=active" \] \|\| \{[\s\S]*?exit 1/);
+    expect(start.indexOf("test_browser=(active|rejected)")).toBeGreaterThan(start.indexOf("open -n"));
+    // the log is read from where it was before the launch, so an old line cannot satisfy the wait
+    expect(start).toContain("logbefore");
+    expect(start.indexOf("logbefore=")).toBeLessThan(start.indexOf("open -n"));
+    expect(start.indexOf("trap - EXIT")).toBeGreaterThan(start.indexOf("test_browser=(active|rejected)"));
+  });
+  it("the process watch has its own exit code (4) and ends the run through stop", () => {
+    expect(c).toContain("EXIT_WATCH=4");
+    const w = c.split("watch_chrome() {")[1].split("\n}\n")[0];
+    expect(w).toContain("stop");
+    expect(w).toContain('exit "$EXIT_WATCH"');
+    expect(w.indexOf("stop")).toBeLessThan(w.indexOf('exit "$EXIT_WATCH"'));
+    expect(c.match(/exit 4|EXIT_WATCH=4/g)!.length).toBeLessThanOrEqual(2);
+  });
+  it("screenshots older than 30 days are pruned in start and in stop", () => {
+    expect(c).toContain('find "$RIG/shots" -type f -mtime +30 -delete');
+    expect(c.split("start() {")[1].split("\n}\n")[0]).toContain("prune_shots");
+    expect(c.split("stop() {")[1].split("\n}\n")[0]).toContain("prune_shots");
+  });
   it("has no approval path: no key presses, no UI scripting, no approve command", () => {
     for (const bad of ["keystroke", "key code", "System Events", "CGEvent", "cliclick", "osascript -l JavaScript", "approve", "Approve", "enigo"]) expect(c.includes(bad), bad).toBe(false);
   });
   it("addresses apps by bundle id only: no pkill/killall/open -a by name, never real Chrome", () => {
     expect(c).not.toMatch(/\bpkill\b|\bkillall\b|open -a|tell application "|Google Chrome/);
-    expect(c).toContain('tell application id');
+    expect(c).toContain('open -b "$id"');
     // The real Chrome id is only ever asked "is it running?" (preflight and watch), never addressed.
     expect((c.match(/running "\$REAL_CHROME_ID"/g) ?? []).length).toBe(2);
     expect(c).not.toMatch(/(front|activate|quit|open)[^\n]*REAL_CHROME_ID/);
@@ -150,6 +205,8 @@ describe("run.sh (R3)", () => {
   });
   it("limits a phrase to the socket's 200 bytes", () => {
     expect(c).toMatch(/-le 200/);
+    expect(c).toMatch(/wc -c/);
+    expect(c).not.toContain("${#phrase}");
   });
 });
 

@@ -84,7 +84,9 @@ port() {
 
 quit_browser() {
   # By bundle id only. Real Chrome (com.google.Chrome) is never addressed.
-  osascript -e "tell application id \"$CFT_ID\" to quit" >/dev/null 2>&1 || true
+  # Found by bundle id, ended by process id: no Apple events, so no Automation prompt.
+  local pid; pid=$(lsappinfo info -only pid "$(lsappinfo find "bundleid=$CFT_ID")" 2>/dev/null | grep -oE '[0-9]+' | head -n 1 || true)
+  [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
 }
 
 case "${1:-}" in

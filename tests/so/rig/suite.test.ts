@@ -21,12 +21,12 @@ describe("step6.json", () => {
     const ids = step6().rows.map((r: { row: string }) => r.row);
     expect(ids).toEqual(["F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "V1", "V2", "V3", "V4", "V5"]);
   });
-  it("tags follow the plan: F0/F1/V4 SPOT, the rest AUTO", () => {
-    for (const id of ["F0", "F1", "V4"]) expect(row(id).tag, id).toBe("SPOT");
-    for (const id of ["F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "V1", "V2", "V3", "V5"]) expect(row(id).tag, id).toBe("AUTO");
+  it("tags follow the plan: F0/F1/F9/V4 SPOT, the rest AUTO", () => {
+    for (const id of ["F0", "F1", "F9", "V4"]) expect(row(id).tag, id).toBe("SPOT");
+    for (const id of ["F2", "F3", "F4", "F5", "F6", "F7", "F8", "F10", "V1", "V2", "V3", "V5"]) expect(row(id).tag, id).toBe("AUTO");
   });
   it("F rows use the fake brain, V rows the real one labelled debug/CfT/typed", () => {
-    for (let i = 2; i <= 10; i++) expect(row(`F${i}`).brain, `F${i}`).toBe("fake");
+    for (let i = 2; i <= 10; i++) if (i !== 9) expect(row(`F${i}`).brain, `F${i}`).toBe("fake");
     for (const id of ["V1", "V2", "V3", "V5"]) {
       expect(row(id).brain, id).toBe("real");
       expect(row(id).label, id).toBe(LABEL);
@@ -64,6 +64,10 @@ describe("step6.json", () => {
   it("F5 expects tomorrow 15:00 for 1 hour; F7 expects 10:00", () => {
     expect(row("F5").checkParams.cal_fields).toEqual({ title: "Review", startHour24: 15, durationMin: 60 });
     expect(row("F7").checkParams.cal_fields).toMatchObject({ title: "Sync", startHour24: 10 });
+  });
+  it("F9 is SPOT because the rig must not open pages (review fix round 1)", () => {
+    expect(row("F9").tag).toBe("SPOT");
+    expect(row("F9").reason).toMatch(/rig must not open pages/);
   });
   it("F10 spans F2-F8 and checks cursor and real Chrome", () => {
     expect(row("F10")).toMatchObject({ kind: "invariant", span: ["F2", "F8"] });

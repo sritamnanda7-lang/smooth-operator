@@ -14,7 +14,8 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 RIG=${SO_RIG_DIR:-$HOME/so-rig}
 OVERLAY="$REPO/desktop/src-tauri/tauri.debug.json"
 # Everything derived from the debug identifier in the overlay: nothing hard-coded to a path.
-DEBUG_ID=$(node -p "require('$OVERLAY').identifier")
+# The overlay path goes to node as an argument, never pasted into JavaScript source.
+DEBUG_ID=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).identifier)' "$OVERLAY")
 DATA_DIR="$HOME/Library/Application Support/$DEBUG_ID"
 SOCK="$DATA_DIR/so-debug/input.sock"
 LOG_FILE="$HOME/Library/Logs/$DEBUG_ID/smooth-operator.log"
@@ -22,6 +23,8 @@ APP="$REPO/desktop/src-tauri/target/debug/bundle/macos/SO Debug.app"
 TEST_BROWSER_APP="$RIG/SO Test Browser.app"
 REAL_CHROME_ID="com.google.Chrome"
 CFT_ID="com.google.chrome.for.testing"
+WRAPPER_ID="com.sritamnanda.smoothoperator.testbrowser"
+EXIT_WATCH=4                             # the process watch tripped (real Chrome started): distinct from every other failure
 RELEASE_ID="com.sritamnanda.smoothoperator"
 PORT=47815
 PIDFILE="$RIG/run.pids"
@@ -38,7 +41,11 @@ preflight() {
 }
 
 watch_chrome() {
-  if running "$REAL_CHROME_ID"; then echo "WATCH: real Chrome started during the run: abort" >&2; exit 1; fi
+  if running "$REAL_CHROME_ID"; then
+    echo "WATCH: real Chrome started during the run: abort" >&2
+    stop >/dev/null 2>&1 || true         # end the run first: marker, caffeinate, debug app, test browser
+    exit "$EXIT_WATCH"
+  fi
   echo "watch ok: real Chrome not running"
 }
 
@@ -51,21 +58,35 @@ start() {
   preflight
   umask 077
   mkdir -p "$RIG"; chmod 700 "$RIG"
+  # From here on, any failed or aborted start ends the run: no marker, no caffeinate, no app left behind.
+  trap 'rc=$?; [ "$rc" = 0 ] || stop >/dev/null 2>&1 || true' EXIT
+  prune_shots
   printf '%s\n' "$ext" > "$RIG/ext-dir"
   : > "$RIG/rig-run"                     # tells the wrapper to open the debug port (rig launches only)
   caffeinate -dimsu &                    # keeps the Mac awake until `stop` kills it
   echo $! > "$PIDFILE"
   # SO_TEST_BROWSER points at the wrapper (debug builds only); the other flags are the step-3/step-4 debug switches.
+  local logbefore; logbefore=$(wc -l < "$LOG_FILE" 2>/dev/null | tr -d ' ' || echo 0)
   open -n "$APP" --env SO_DEBUG_INPUT=1 --env SO_BRAIN_FAKE="$([ "${SO_RIG_BRAIN:-fake}" = real ] && echo 0 || echo 1)" --env SO_TEST_BROWSER="$TEST_BROWSER_APP"
   local i
   for i in $(seq 1 60); do [ -S "$SOCK" ] && break; sleep 0.5; done
   [ -S "$SOCK" ] || { echo "run: debug socket did not appear at $SOCK" >&2; exit 1; }
-  echo "started; socket ready"
+  # No phrase before the app says it accepted the test browser: if it rejected the value (or never said), abort.
+  local seen=""
+  for i in $(seq 1 60); do
+    seen=$(tail -n +"$((logbefore + 1))" "$LOG_FILE" 2>/dev/null | grep -oE -m1 'test_browser=(active|rejected)' || true)
+    [ -n "$seen" ] && break
+    sleep 0.5
+  done
+  [ "$seen" = "test_browser=active" ] || { echo "run: the app did not report test_browser=active (saw '${seen:-nothing}'): aborting" >&2; exit 1; }
+  trap - EXIT
+  echo "started; socket ready; test_browser=active"
 }
 
 say_phrase() {
   local phrase=${1:?usage: run.sh say <phrase> [pattern]} pattern=${2:-exec outcome=}
-  [ "${#phrase}" -le 200 ] || { echo "run: phrase over 200 bytes" >&2; exit 2; }
+  # Bytes, not characters: the socket limit is 200 bytes.
+  [ "$(printf '%s' "$phrase" | wc -c | tr -d ' ')" -le 200 ] || { echo "run: phrase over 200 bytes" >&2; exit 2; }
   [ -S "$SOCK" ] || { echo "run: no socket (is the app running?)" >&2; exit 1; }
   watch_chrome >/dev/null
   local before; before=$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)
@@ -87,9 +108,25 @@ say_phrase() {
   exit 3
 }
 
-front() { osascript -e "tell application id \"${1:?bundle id}\" to activate" >/dev/null; }
+pid_of() { lsappinfo info -only pid "$(lsappinfo find "bundleid=$1")" 2>/dev/null | grep -oE '[0-9]+' | head -n 1 || true; }
 
-quit_app() { osascript -e "tell application id \"$DEBUG_ID\" to quit" >/dev/null 2>&1 || true; }
+# Only the Chrome for Testing, the wrapper and the debug app can be brought forward. `open -b` needs no Automation prompt.
+front() {
+  local id=${1:?usage: run.sh front <bundle id>}
+  case "$id" in
+    "$CFT_ID"|"$WRAPPER_ID"|"$DEBUG_ID") open -b "$id" ;;
+    *) echo "run: front refuses $id (allowed: Chrome for Testing, the test browser wrapper, the debug app)" >&2; exit 2 ;;
+  esac
+}
+
+# Ends the debug app by its own process id (found by bundle id): no Apple events, so no Automation prompt.
+quit_app() {
+  local pid; pid=$(pid_of "$DEBUG_ID")
+  [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
+}
+
+# Screenshots live 30 days (done-when 6).
+prune_shots() { [ -d "$RIG/shots" ] || return 0; find "$RIG/shots" -type f -mtime +30 -delete; }
 
 stop() {
   quit_app
@@ -97,6 +134,7 @@ stop() {
   rm -f "$RIG/rig-run"                   # port closes with the browser; marker gone so the next launch has no port
   [ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null || true
   rm -f "$PIDFILE"
+  prune_shots
   echo "stopped"
 }
 
