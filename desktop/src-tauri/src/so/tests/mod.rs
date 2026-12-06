@@ -50,3 +50,5 @@ mod exec_seam_tests;
 mod link_cmd_tests;
 #[cfg(target_os = "macos")]
 mod exec_real_link_tests;
+mod rig_browser_tests;
+mod rig_release_tests;
