@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: FSL-1.1-MIT
 //! Debug-only browser identity for the test rig. Plan: draft/rig-plan.md R2.
 //!
-//! STUB: signatures only. In a debug build, `SO_TEST_BROWSER=<abs path to .app>` will swap "Google
+//! In a debug build, `SO_TEST_BROWSER=<abs path to .app>` will swap "Google
 //! Chrome" for a test browser; a release build always uses real Chrome. `resolve` is pure (the bundle-ID
 //! lookup is passed in) so tests need no real app.
 
@@ -25,12 +25,23 @@ pub fn real_chrome() -> BrowserId {
     BrowserId { name: "Google Chrome".to_string(), bundle_id: "com.google.Chrome".to_string(), path: None }
 }
 
-/// STUB (compile-only default, not the logic): always real Chrome.
-pub fn resolve(_env_value: Option<&str>, _bundle_id_of: &dyn Fn(&Path) -> Option<String>) -> BrowserId {
-    real_chrome()
+/// The browser to use. Debug builds only: `env_value` (the `SO_TEST_BROWSER` text, read by the caller)
+/// must be an absolute path to a `.app` folder whose bundle ID (from `bundle_id_of`) is in
+/// `ALLOWED_BUNDLE_IDS`. Anything else, and every release build, gives real Chrome.
+pub fn resolve(env_value: Option<&str>, bundle_id_of: &dyn Fn(&Path) -> Option<String>) -> BrowserId {
+    if !COMPILED {
+        return real_chrome();
+    }
+    let path = PathBuf::from(env_value.map(str::trim).unwrap_or_default());
+    let name = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".app")).filter(|n| !n.is_empty());
+    let Some(name) = name.filter(|_| path.is_absolute()) else { return real_chrome() };
+    match bundle_id_of(&path) {
+        Some(id) if ALLOWED_BUNDLE_IDS.contains(&id.as_str()) => BrowserId { name: name.to_string(), bundle_id: id, path: Some(path) },
+        _ => real_chrome(),
+    }
 }
 
-/// STUB (compile-only default, not the logic): always false.
-pub fn is_chrome_name(_name: &str) -> bool {
-    false
+/// The names that mean "Chrome" to a speaker: "chrome" or "google chrome", any case. Nothing else.
+pub fn is_chrome_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("chrome") || name.eq_ignore_ascii_case("google chrome")
 }
