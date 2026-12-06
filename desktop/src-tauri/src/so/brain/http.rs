@@ -3,7 +3,7 @@
 //! The key is only ever a header marked sensitive; never part of a URL. Nothing here logs.
 
 use super::provider::{ProviderError, ProviderId};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct RetryPolicy {
     pub max_attempts: u32,
@@ -75,6 +75,23 @@ pub fn with_retry<T, F: FnMut() -> Result<T, ProviderError>>(
         attempt += 1;
     }
 }
+
+/// Like `with_retry`, but a retry (5xx or 429) only happens if its wait still ends before `deadline`
+/// (`now` is injected like `sleep`); otherwise the first error is returned. Used by the draft call (7a).
+pub fn with_retry_until<T, F: FnMut() -> Result<T, ProviderError>>(
+    _p: &RetryPolicy,
+    _sleep: &dyn Fn(Duration),
+    _now: &dyn Fn() -> Instant,
+    _deadline: Instant,
+    _f: F,
+) -> Result<T, ProviderError> {
+    todo!("7a stub")
+}
+
+// 7a stub: wired in increment 4 (same reference trick as so/mod.rs). Remove with the stub.
+const _: () = {
+    let _ = with_retry_until::<(), fn() -> Result<(), ProviderError>>;
+};
 
 /// `Retry-After` as whole seconds, or nothing (dates, signs, decimals and junk are ignored).
 fn retry_after_seconds(h: Option<&str>) -> Option<u64> {
