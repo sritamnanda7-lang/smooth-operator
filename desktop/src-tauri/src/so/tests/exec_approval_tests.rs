@@ -341,6 +341,48 @@ fn s4_inner() {
     assert!(captured().iter().any(|l| l.contains("fast_rule outcome=8 ")), "fast-rule outcome 8: {:?}", captured());
 }
 
+// Review S3: a spoken stop is logged once, by the executor/desk (increment 3), never by the sink; the sink keeps only
+// its fast-rule metric and Ev::Blocked.
+fn sink_with_activity(text: &str, stop_result: bool) -> (super::rules_support::Rig, Arc<FakeActivity>, Arc<FakeControls>) {
+    let clock = SinkClock::new();
+    let router = Arc::new(FastRouter::new(Arc::new(FakeMedia::default()), FakeCatalog::new(vec![]), Arc::new(FakeLauncher::default()), clock.clone()));
+    let brain = PlanBrain::new(super::brain_support::reply(vec![info("Plan"), info("x")], 5), vec![yt("a b")]);
+    let controls = FakeControls::new();
+    controls.stop_result.store(stop_result, Ordering::SeqCst);
+    let act = FakeActivity::new();
+    let rec = Arc::new(FakeRec { samples: Mutex::new(Some(vec![0.1; SAMPLES])) });
+    let tr = Arc::new(FakeTr { log: Arc::new(Log::default()), result: Mutex::new(Ok(text.into())), delay: Mutex::new(Duration::ZERO) });
+    let panel = Arc::new(FakePanel::default());
+    let sink = SpeechSink::with_brain(rec.clone(), tr.clone(), panel.clone(), clock.clone(), Arc::new(FakeTap), Arc::new(FakeStopper), Box::new(|| HotkeyChoice::Fn), router, brain)
+        .with_controls(controls.clone())
+        .with_activity(act.clone());
+    (super::rules_support::Rig { log: Arc::new(Log::default()), rec, tr, panel, clock, sink: Arc::new(sink) }, act, controls)
+}
+
+#[test]
+fn s3_a_spoken_stop_makes_no_sink_activity_row_whether_or_not_something_stopped() {
+    for (said, stopped, line) in [("stop", true, "Stopped"), ("cancel that", false, "Nothing to stop")] {
+        let (rig, act, controls) = sink_with_activity(said, stopped);
+        rig.ptt();
+        rig.wait_line(line);
+        settle();
+        assert_eq!(controls.stops.load(Ordering::SeqCst), 1, "{said:?}: Controls::stop asked once");
+        assert!(!act.evs().iter().any(|e| matches!(e, Ev::Stopped)), "{said:?}: the sink must not record Ev::Stopped: {:?}", act.rows());
+        assert!(act.rows().is_empty(), "{said:?}: the sink records nothing for a spoken stop: {:?}", act.rows());
+    }
+}
+
+#[test]
+fn s3_a_blocked_request_still_records_the_blocked_row_through_the_sink() {
+    let (rig, act, _c) = sink_with_activity("buy airpods now", true);
+    rig.ptt();
+    rig.wait_line("I can't pay, buy, transfer money or log in: please do that yourself");
+    settle();
+    let evs = act.evs();
+    assert_eq!(evs.iter().filter(|e| matches!(e, Ev::Blocked)).count(), 1, "{:?}", act.rows());
+    assert!(!evs.iter().any(|e| matches!(e, Ev::Stopped)));
+}
+
 // ---------- S5 / S5b / S6 ----------
 #[test]
 fn s5_stop_during_the_settle_after_cmd_v_still_restores_the_clipboard_and_says_stopped() {

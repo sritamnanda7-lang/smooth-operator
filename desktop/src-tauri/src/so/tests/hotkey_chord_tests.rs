@@ -13,7 +13,7 @@ use crate::so::hotkey::detector::{DetOut, Detector};
 use crate::so::hotkey::session::Mode::{FreeTalk, PushToTalk};
 use crate::so::hotkey::session::TalkEvent::{self, Armed, Cancelled, Chord, Disarmed, Started, StopRequest, Stopped};
 use crate::so::hotkey::watcher::{KeySource, SourceError, TalkSink};
-use crate::so::hotkey::{start_with, swallow_set, Engine, Starter, ESC_GAP};
+use crate::so::hotkey::{start_with, swallow_keys, swallow_set, Engine, Starter, ESC_GAP};
 use crate::so::safety::approval::ChordKey;
 use crate::so::safety::Controls;
 use crate::so::settings::HotkeyChoice;
@@ -190,9 +190,78 @@ fn h8_two_plain_esc_within_500_ms_are_a_stop_request_501_ms_are_not() {
     assert_eq!(r.key_free(Key::Escape, true, 500), vec![StopRequest], "500 ms apart");
     let mut r = Rig::new(HotkeyChoice::Fn);
     assert!(r.key_free(Key::Escape, true, 0).is_empty());
+    assert!(r.key_free(Key::Escape, false, 40).is_empty());
     assert!(r.key_free(Key::Escape, true, 501).is_empty(), "501 ms apart");
+    assert!(r.key_free(Key::Escape, false, 540).is_empty());
     // a quick pair right after a slow one still counts (the 501 ms press is the new first Esc)
     assert_eq!(r.key_free(Key::Escape, true, 700), vec![StopRequest]);
+}
+
+// Review S2: Esc x 2 is two distinct presses; a held Esc (auto-repeat key-downs, no key-up) is one press.
+#[test]
+fn h8c_a_held_esc_with_repeat_key_downs_is_no_stop_request() {
+    let mut r = Rig::new(HotkeyChoice::Fn);
+    for ms in [0, 30, 60, 90, 375, 465, 555] {
+        assert!(!r.key_free(Key::Escape, true, ms).contains(&StopRequest), "repeat down at {ms} ms");
+    }
+    // released, then two real presses: stop
+    assert!(r.key_free(Key::Escape, false, 600).is_empty());
+    assert!(r.key_free(Key::Escape, true, 1000).is_empty());
+    assert!(r.key_free(Key::Escape, false, 1040).is_empty());
+    assert_eq!(r.key_free(Key::Escape, true, 1200), vec![StopRequest]);
+}
+
+#[test]
+fn h8c_three_repeat_downs_30_ms_apart_are_no_stop_request() {
+    let mut r = Rig::new(HotkeyChoice::RightCmd);
+    for ms in [0, 30, 60] {
+        assert!(r.key_free(Key::Escape, true, ms).is_empty(), "down at {ms} ms");
+    }
+    assert!(r.key_free(Key::Escape, false, 100).is_empty());
+}
+
+#[test]
+fn h8c_a_lost_key_up_cannot_disable_stop() {
+    let mut r = Rig::new(HotkeyChoice::Fn);
+    // Esc down, its key-up is lost; more than ESC_GAP later a new Esc down is a new press
+    assert!(r.key_free(Key::Escape, true, 0).is_empty());
+    assert!(r.key_free(Key::Escape, true, 600).is_empty(), "a new first press, not a stop");
+    assert!(r.key_free(Key::Escape, false, 640).is_empty());
+    assert_eq!(r.key_free(Key::Escape, true, 900), vec![StopRequest], "the second press within ESC_GAP");
+}
+
+// Review N3: only plain Esc counts; another modifier, or any other key between the two, breaks the pair.
+#[test]
+fn h8d_esc_with_another_modifier_held_does_not_count_toward_stop() {
+    for m in [Modifiers::CMD_LEFT, Modifiers::OPT_LEFT, Modifiers::CTRL_LEFT, Modifiers::SHIFT_LEFT] {
+        let mut r = Rig::new(HotkeyChoice::Fn);
+        assert!(r.e.feed(&keyev(m, Key::Escape, true), r.at(0)).iter().all(|e| *e != StopRequest));
+        r.e.feed(&keyev(m, Key::Escape, false), r.at(40));
+        let out = r.e.feed(&keyev(m, Key::Escape, true), r.at(200));
+        assert!(!out.contains(&StopRequest), "{m:?}+Esc twice: {out:?}");
+        // and one such Esc does not pair with a plain one
+        let mut r = Rig::new(HotkeyChoice::Fn);
+        r.e.feed(&keyev(m, Key::Escape, true), r.at(0));
+        r.e.feed(&keyev(m, Key::Escape, false), r.at(40));
+        assert!(!r.key_free(Key::Escape, true, 200).contains(&StopRequest), "{m:?}+Esc then plain Esc");
+    }
+}
+
+#[test]
+fn h8d_any_other_key_down_between_the_two_escs_resets_the_pair() {
+    for k in [Key::A, Key::Return, Key::UpArrow, Key::Space] {
+        let mut r = Rig::new(HotkeyChoice::Fn);
+        assert!(r.key_free(Key::Escape, true, 0).is_empty());
+        assert!(r.key_free(Key::Escape, false, 30).is_empty());
+        assert!(r.key_free(k, true, 100).is_empty());
+        assert!(r.key_free(k, false, 130).is_empty());
+        assert!(!r.key_free(Key::Escape, true, 200).contains(&StopRequest), "Esc, {k:?}, Esc");
+    }
+    // control: without the other key the same timing stops
+    let mut r = Rig::new(HotkeyChoice::Fn);
+    r.key_free(Key::Escape, true, 0);
+    r.key_free(Key::Escape, false, 30);
+    assert_eq!(r.key_free(Key::Escape, true, 200), vec![StopRequest]);
 }
 
 #[test]
@@ -232,6 +301,66 @@ fn h9_there_is_one_shared_swallow_set() {
     a.fill();
     a.fill();
     a.empty();
+}
+
+// Review S4/N1: the shipped set's contents, through `swallow_keys().entries()`. `SWALLOW` is process-global, so this
+// is ONE test, run in its own process, and it leaves the set empty.
+fn want(target: Modifiers) -> Vec<(Modifiers, Key)> {
+    let mut v = vec![(target, Key::Return), (target, Key::KeypadEnter), (target, Key::Escape)];
+    v.sort_by_key(|(m, k)| (m.bits(), format!("{k:?}")));
+    v
+}
+
+#[test]
+fn h9b_the_shipped_swallow_set_holds_exactly_target_plus_return_keypad_enter_and_esc() {
+    run_isolated(module_path!(), "h9b_inner");
+}
+#[test]
+#[ignore]
+fn h9b_inner() {
+    if !in_child() {
+        return;
+    }
+    let keys = swallow_keys();
+    let set = swallow_set();
+    set.empty();
+    assert!(keys.entries().is_empty(), "empty when not filled");
+    // set_target while empty: stays empty (not filled by retargeting)
+    keys.set_target(HotkeyChoice::Fn);
+    assert!(keys.entries().is_empty());
+    keys.set_target(HotkeyChoice::RightCmd);
+    assert!(keys.entries().is_empty(), "set_target while empty must not fill");
+    // Fn
+    keys.set_target(HotkeyChoice::Fn);
+    set.fill();
+    assert_eq!(keys.entries(), want(FN), "Fn");
+    set.fill();
+    assert_eq!(keys.entries(), want(FN), "fill twice is the same set");
+    // the real handy-keys matcher agrees with H11 on the shipped entries
+    let hk = |v: &[(Modifiers, Key)]| v.iter().map(|(m, k)| Hotkey::new(*m, *k).unwrap()).collect::<Vec<_>>();
+    let shipped = hk(&keys.entries());
+    assert!(blocks(&shipped, FN, Some(Key::KeypadEnter)) && blocks(&shipped, FN, Some(Key::Escape)) && blocks(&shipped, FN, Some(Key::Return)));
+    assert!(!blocks(&shipped, NONE, Some(Key::Return)) && !blocks(&shipped, NONE, Some(Key::Escape)) && !blocks(&shipped, NONE, Some(Key::KeypadEnter)));
+    assert!(!blocks(&shipped, FN, Some(Key::UpArrow)) && !blocks(&shipped, RC, Some(Key::Return)));
+    // retarget while filled: refilled for Right Cmd, no Fn entries left
+    keys.set_target(HotkeyChoice::RightCmd);
+    assert_eq!(keys.entries(), want(RC), "Right Cmd after set_target while filled");
+    let shipped = hk(&keys.entries());
+    assert!(blocks(&shipped, RC, Some(Key::Return)) && blocks(&shipped, RC, Some(Key::Escape)) && !blocks(&shipped, FN, Some(Key::KeypadEnter)));
+    // back to Fn while filled
+    keys.set_target(HotkeyChoice::Fn);
+    assert_eq!(keys.entries(), want(FN));
+    // empty
+    set.empty();
+    assert!(keys.entries().is_empty(), "empty after empty()");
+    set.empty();
+    assert!(keys.entries().is_empty());
+    // fill for Right Cmd directly after empty
+    keys.set_target(HotkeyChoice::RightCmd);
+    set.fill();
+    assert_eq!(keys.entries(), want(RC));
+    set.empty();
+    assert!(keys.entries().is_empty(), "left empty");
 }
 
 // ---------- H10: no key code or name in any log ----------
@@ -365,9 +494,11 @@ impl Watching {
     fn esc_esc(&self, at_ms: u64) {
         self.clock.set(at_ms);
         self.tx.send(keyev(NONE, Key::Escape, true)).unwrap();
+        self.tx.send(keyev(NONE, Key::Escape, false)).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         self.clock.set(at_ms + 100);
         self.tx.send(keyev(NONE, Key::Escape, true)).unwrap();
+        self.tx.send(keyev(NONE, Key::Escape, false)).unwrap();
     }
 }
 

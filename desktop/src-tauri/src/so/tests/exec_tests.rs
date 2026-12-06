@@ -583,6 +583,26 @@ fn x14_a_result_that_does_not_belong_to_the_op_is_bad_result_and_is_not_retried(
     }
 }
 
+// Review S6: YouTube accepts only its own plan result codes; Saved is cal_save's answer and counts as ok.
+#[test]
+fn x14b_youtube_accepts_only_its_own_codes_and_saved_is_ok() {
+    assert!(Res::Ext(Saved).ok(), "a successful cal_save must not end a chain as a failure");
+    let allowed = [Playing, Ad, Paused, NoVideo, NeedsLogin, Consent, NoAccess, Timeout, BadCmd, Busy, Unsafe, Cancelled, Error];
+    for code in allowed {
+        let r = Rig::new();
+        r.browser.script(vec![ok(code), ok(code), ok(code), ok(code)]);
+        let rep = r.run(&[yt("a b")]);
+        assert_ne!(rep.steps[0].res, Res::BadResult, "{code:?} is a valid yt_play answer");
+    }
+    for code in [EditorOpen, Saved, NotFront] {
+        let r = Rig::new();
+        r.browser.script(vec![ok(code), ok(Playing)]);
+        let rep = r.run(&[yt("a b")]);
+        assert_eq!(rep.steps[0].res, Res::BadResult, "{code:?} is not a yt_play answer");
+        assert_eq!(r.browser.reqs().len(), 1, "no retry after a bad result");
+    }
+}
+
 // ---------- X15 ----------
 fn assert_panel_rules(shown: &[Shown], what: &str) {
     assert!(!shown.is_empty(), "{what}: nothing shown");

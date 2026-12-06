@@ -66,6 +66,17 @@ fn cmd_and_cancel_json_have_exactly_the_planned_keys() {
     assert_eq!((MAX_CMD_ID, MAX_RESULT_MS), (2_147_483_647, 120_000));
 }
 
+// Plan L1 (review B1): cal_save and docs_check are real commands, never a panic.
+#[test]
+fn l1_cal_save_and_docs_check_json_are_exactly_the_planned_shapes() {
+    let url = "https://calendar.google.com/calendar/render?action=TEMPLATE&text=Review&dates=20261116T093000Z/20261116T103000Z";
+    assert_eq!(j(&cmd_json(11, &Command::CalSave { url: url.into() })), serde_json::json!({"t":"cmd","v":1,"id":11,"op":"cal_save","url":url}));
+    assert_eq!(j(&cmd_json(12, &Command::DocsCheck)), serde_json::json!({"t":"cmd","v":1,"id":12,"op":"docs_check"}));
+    // an odd URL is escaped by the serializer, never spliced
+    let odd = "https://calendar.google.com/x?a=\"b\\c";
+    assert_eq!(j(&cmd_json(13, &Command::CalSave { url: odd.into() }))["url"], odd);
+}
+
 const CODES: [(&str, ResultCode); 14] = [
     ("playing", ResultCode::Playing), ("ad", ResultCode::Ad), ("paused", ResultCode::Paused), ("no_video", ResultCode::NoVideo), ("editor_open", ResultCode::EditorOpen),
     ("needs_login", ResultCode::NeedsLogin), ("consent", ResultCode::Consent), ("no_access", ResultCode::NoAccess), ("timeout", ResultCode::Timeout),

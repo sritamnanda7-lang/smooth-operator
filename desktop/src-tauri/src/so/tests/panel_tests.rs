@@ -126,3 +126,24 @@ fn t25_cancelled_hides_at_once_with_no_text() {
         assert_eq!(action_for(TalkEvent::Cancelled(m), HotkeyChoice::Fn), PanelAction::Hide);
     }
 }
+
+// Review N2: the fallback PanelSink must not let a Chord or StopRequest cancel a pending "hide later".
+#[test]
+fn n2_chord_and_stop_request_do_not_cancel_a_pending_hide() {
+    use super::rules_support::{wait_until, FakePanel};
+    use crate::so::hotkey::session::TalkEvent::{Chord, Stopped, StopRequest};
+    use crate::so::panel::PanelSink;
+    use crate::so::safety::approval::ChordKey;
+    use crate::so::hotkey::watcher::TalkSink;
+    use std::sync::Arc;
+    use std::time::Instant;
+    let panel = Arc::new(FakePanel::default());
+    let sink = PanelSink::new(panel.clone(), Box::new(|| HotkeyChoice::Fn));
+    sink.on_event(Stopped(Mode::PushToTalk));
+    assert_eq!(panel.texts(), vec!["Stopped".to_string()]);
+    sink.on_event(Chord(ChordKey::Enter, Instant::now()));
+    sink.on_event(StopRequest);
+    sink.on_event(Chord(ChordKey::Esc, Instant::now()));
+    assert_eq!(panel.shows().len(), 1, "neither event writes the panel");
+    wait_until("the 3 s hide still fires", Duration::from_secs(6), || panel.ops().iter().any(|o| matches!(o, super::rules_support::Op::Hide)));
+}

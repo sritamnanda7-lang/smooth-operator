@@ -203,10 +203,31 @@ fn x06_no_unwrap_or_expect_in_so_safety_or_paste() {
 fn x10_swallow_set_fill_only_in_approval_rs_and_start_builds_no_hash_set() {
     let outside: Vec<String> = hits(rust_code(SO), &[".fill()"]).into_iter().filter(|h| !h.starts_with(APPROVAL)).collect();
     assert_none("`SwallowSet::fill()` called outside approval.rs", outside);
-    let hk = read(HOTKEY_MOD);
-    let body = fn_body(&strip_cfg_test(&hk), "pub fn start(");
-    assert!(!body.contains("HashSet"), "start() must pass the one shared swallow_set(), never build a fresh blocking set:\n{body}");
-    assert!(body.contains("swallow_set("), "start()'s make closure must use the shared swallow_set()");
+    // Review S5: look at code only, never at comments (a comment once satisfied this check).
+    let hk = no_comment_lines(&strip_cfg_test(&read(HOTKEY_MOD)));
+    let body = no_comment_lines(&fn_body(&hk, "pub fn start("));
+    assert!(!body.contains("HashSet"), "start() must pass the one shared swallow set, never build a fresh blocking set:\n{body}");
+    assert!(
+        body.contains("swallow_set(") || body.contains("swallow_keys("),
+        "start()'s code (not a comment) must take the shared swallow_set()/swallow_keys():\n{body}"
+    );
+    // `HashSet::new` only inside `BlockingKeys::new`, which runs once for the one `SWALLOW` static.
+    let new_body = fn_body(&hk[hk.find("impl BlockingKeys").expect("impl BlockingKeys")..], "fn new(");
+    let outside = hk.replacen(&new_body, "", 1);
+    assert!(new_body.contains("HashSet::new"), "BlockingKeys::new builds the one set");
+    assert!(!outside.contains("HashSet::new") && !outside.contains("HashSet::default") && !outside.contains("HashSet::with_capacity"), "a HashSet is built outside BlockingKeys::new in hotkey/mod.rs");
+}
+
+/// Drops whole-line `//` comments (doc comments included).
+fn no_comment_lines(src: &str) -> String {
+    src.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn x10_scanner_ignores_comments() {
+    let src = "fn start() {\n    // swallow_set( in a comment\n    let a = 1;\n}";
+    assert!(!no_comment_lines(src).contains("swallow_set("));
+    assert!(no_comment_lines("fn start() { swallow_keys().handle() }").contains("swallow_keys("));
 }
 
 // ---- X11: the debug input never reaches Controls or the desk ----
