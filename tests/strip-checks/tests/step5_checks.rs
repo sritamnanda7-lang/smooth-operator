@@ -440,11 +440,10 @@ fn lock_pairs(src: &str) -> std::collections::BTreeSet<(String, String)> {
 
 #[test]
 fn s08_cargo_lock_gains_exactly_five_packages_and_changes_no_old_one() {
-    let old = lock_pairs(&at_tag("desktop/src-tauri/Cargo.lock"));
-    let new = lock_pairs(&read("desktop/src-tauri/Cargo.lock"));
-    let removed: Vec<_> = old.difference(&new).collect();
+    #[path = "common/lock_allow.rs"]
+    mod lock_allow; // shared allowlist: cookie/url/form_urlencoded audit bump, approved 2026-12-06 founder (audit fix)
+    let (removed, added) = lock_allow::diff_outside_approved(&at_tag("desktop/src-tauri/Cargo.lock"), &read("desktop/src-tauri/Cargo.lock"));
     assert!(removed.is_empty(), "an old package changed version or vanished: {removed:?}");
-    let added: Vec<_> = new.difference(&old).cloned().collect();
     let names: Vec<&str> = added.iter().map(|x| x.0.as_str()).collect();
     assert_eq!(names, vec!["data-encoding", "hmac", "sha1", "tokio-tungstenite", "tungstenite"], "new packages must be exactly these five: {added:?}");
     let ver = |n: &str| added.iter().find(|x| x.0 == n).unwrap().1.clone();
