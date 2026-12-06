@@ -4,8 +4,10 @@
 
 use super::executor::{Browser, ChromeFront, Effects, Executor, FrontError};
 use super::ops::WallClock;
+use super::paste::{FrontApp, PasteError, Paster};
 use super::test_browser::{self, BrowserId};
 use super::{register, EXEC};
+use crate::so::brain::draft::{DraftError, Writer};
 use crate::so::hotkey::SystemClock;
 use crate::so::link::commands::LinkState;
 use crate::so::link::protocol::Command;
@@ -13,6 +15,8 @@ use crate::so::link::server::{CmdReply, Link, LinkError};
 use crate::so::rules::apps::{AppCatalog, AppEntry};
 use crate::so::rules::hands::AppLauncher;
 use crate::so::rules::real::{EnigoMediaKeys, OpenLauncher, SystemCatalog};
+use crate::so::safety::activity::{Activity, Ev};
+use crate::so::safety::approval::{Desk, SwallowSet, APPROVAL};
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeZone, Utc};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -97,11 +101,40 @@ impl WallClock for LocalWall {
     }
 }
 
+/// 7a stub effects: do nothing, fail closed. Replaced by the real writer, paster, front-app check, activity
+/// log and swallow set when the 7a increments wire them (increment 6).
+struct Inert;
+
+impl Writer for Inert {
+    fn draft(&self, _topic: &str, _words: u16) -> Result<String, DraftError> {
+        Err(DraftError::Failed)
+    }
+}
+impl Paster for Inert {
+    fn paste(&self, _text: &str, _ready: &dyn Fn() -> Result<(), PasteError>, _stop: &AtomicBool) -> Result<(), PasteError> {
+        Err(PasteError::Keys)
+    }
+}
+impl FrontApp for Inert {
+    fn is_chrome(&self) -> bool {
+        false
+    }
+}
+impl Activity for Inert {
+    fn record(&self, _ev: Ev, _task: u32, _act: u8, _op: u8, _res: u8) {}
+}
+impl SwallowSet for Inert {
+    fn fill(&self) {}
+    fn empty(&self) {}
+}
+
 /// Builds the one executor with the real effects and registers it so quitting can stop its task.
 /// `None` if the link was not set up (the app then keeps step 4's behaviour).
 pub fn build(app: &AppHandle, browser: BrowserId) -> Option<Arc<Executor>> {
     let link = app.try_state::<Arc<Link>>()?.inner().clone();
     let apps = catalog(&browser);
+    let clock = Arc::new(SystemClock);
+    let desk = Desk::new(APPROVAL, clock.clone(), Arc::new(Inert), Arc::new(Inert), Arc::new(|| false));
     let fx = Effects {
         browser: Arc::new(LinkBrowser(link)),
         chrome: Arc::new(ChromeOpener { browser }),
@@ -109,8 +142,13 @@ pub fn build(app: &AppHandle, browser: BrowserId) -> Option<Arc<Executor>> {
         apps,
         launcher: Arc::new(OpenLauncher),
         wall: Arc::new(LocalWall),
-        clock: Arc::new(SystemClock),
+        clock,
         sleep: Arc::new(std::thread::sleep),
+        writer: Arc::new(Inert),
+        paster: Arc::new(Inert),
+        front: Arc::new(Inert),
+        log: Arc::new(Inert),
+        desk,
     };
     let ex = Executor::new(fx, EXEC);
     register(ex.clone());

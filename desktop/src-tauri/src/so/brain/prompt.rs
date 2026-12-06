@@ -2,7 +2,7 @@
 //! What is sent to the AI: the fixed system prompt and the wrapped transcript. Nothing else (no date,
 //! clipboard, app list or user name).
 
-use super::provider::BrainRequest;
+use super::provider::{BrainRequest, ReplyFormat};
 
 /// The fixed system prompt (about 400 tokens). The reviewer reads this text.
 pub const SYSTEM_PROMPT: &str = "You turn one spoken command into a plan from a fixed action list, or ask one short question.
@@ -42,5 +42,5 @@ pub fn user_message(transcript: &str) -> String {
 }
 
 pub fn request(transcript: &str) -> BrainRequest {
-    BrainRequest { system: SYSTEM_PROMPT, user: user_message(transcript) }
+    BrainRequest { system: SYSTEM_PROMPT, user: user_message(transcript), format: ReplyFormat::Plan }
 }

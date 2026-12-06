@@ -52,15 +52,16 @@ pub const CLAUDE_API_VERSION: &str = "2026-10-21";
 pub struct BrainRequest {
     pub system: &'static str,
     pub user: String,
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub format: ReplyFormat,
 }
 
-/// 7a: NOT YET a field of `BrainRequest` (an existing test builds `BrainRequest { system, user }`; the plan's
-/// `pub format: ReplyFormat` is added when that test is migrated). What the reply should look like: the plan JSON (step 4) or plain text (step 7a drafts, with a token cap
+/// What the reply should look like: the plan JSON (step 4) or plain text (step 7a drafts, with a token cap
 /// and a total time limit for the whole HTTP call).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // 7a stub: used when `BrainRequest.format` is added
 pub enum ReplyFormat {
     Plan,
+    #[allow(dead_code)] // 7a stub: used when wired
     Text { max_tokens: u32, total: Duration },
 }
 

@@ -4,7 +4,9 @@
 //! except through `metrics.rs` (integers only).
 
 use super::ops::{command_for, WallClock};
-use super::{metrics, result_text, ExecConfig, Res, StepResult, Tail, BUSY_TEXT, CONNECTING_TEXT, RESULT_SECS, RUNS_NOW};
+use super::paste::{FrontApp, Paster};
+use super::{metrics, result_text, ExecConfig, Res, StepResult, BUSY_TEXT, CONNECTING_TEXT, RESULT_SECS, RUNS_NOW};
+use crate::so::brain::draft::Writer;
 use crate::so::brain::plan::{op_risk, ops_of, step_line, Action, MediaArg, OpKind, Risk, Step, MAX_STEPS};
 use crate::so::hotkey::watcher::Clock;
 use crate::so::link::commands::LinkState;
@@ -16,7 +18,8 @@ use crate::so::rules::hands::{AppLauncher, MediaKeys};
 use crate::so::rules::phrase::MediaKey;
 use crate::so::rules::router::{NEXT_TEXT, NO_ACCESSIBILITY_TEXT, PLAY_PAUSE_TEXT, PREVIOUS_TEXT};
 use crate::so::rules::PlanRunner;
-use crate::so::safety::approval::{ApprovalId, Grant};
+use crate::so::safety::activity::Activity;
+use crate::so::safety::approval::{ApprovalId, Desk, Grant};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -45,7 +48,17 @@ pub struct Effects {
     pub clock: Arc<dyn Clock>,
     /// Only called in slices of at most `poll`.
     pub sleep: Arc<dyn Fn(Duration) + Send + Sync>,
-    // 7a plan: `writer`, `paster`, `front`, `log` and `desk` are added when the tests that build `Effects { .. }` are migrated.
+    /// 7a: the Docs text writer, the clipboard paster, the front-app check, the activity log, the approval desk.
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub writer: Arc<dyn Writer>,
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub paster: Arc<dyn Paster>,
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub front: Arc<dyn FrontApp>,
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub log: Arc<dyn Activity>,
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub desk: Arc<Desk>,
 }
 
 pub struct TaskReport {
@@ -56,6 +69,14 @@ pub struct TaskReport {
     /// 7a: set when the task parked at an approval.
     #[allow(dead_code)] // 7a stub: used when wired
     pub awaiting: Option<ApprovalId>,
+}
+
+/// What is left after a step's first op (step-6 rule, private until 7a's park logic replaces it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    None,
+    Deferred,
+    NeedsOk,
 }
 
 /// Panel events while a task runs.
@@ -133,12 +154,13 @@ impl Executor {
         self.go(steps, &|_| {}).0
     }
 
-    /// Step-7 hook: sets the task's stop flag. (7a plan: returns `bool`, also cancels the link command and
-    /// clears the desk. Still `()` because an existing test uses it as a `()` closure result.)
-    pub fn stop(&self) {
+    /// Sets the running task's stop flag; false if nothing runs. (7a: also cancels the link command and clears the desk.)
+    pub fn stop(&self) -> bool {
         if let Some(flag) = self.running.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             flag.store(true, Ordering::SeqCst);
+            return true;
         }
+        false
     }
 
     /// Runs the rest of a parked task after an approval. `Err(grant)` = lost a race (another task runs).
@@ -169,7 +191,7 @@ impl Executor {
         if steps.len() > MAX_STEPS {
             // Too long a plan: nothing runs.
             let first = steps.first().and_then(|s| ops_of(&s.action).first().copied()).unwrap_or(OpKind::OpenUrl);
-            let sr = StepResult { first, res: Res::Refused, tail: Tail::None };
+            let sr = StepResult { op: first, res: Res::Refused };
             texts.push(result_text(&sr, false));
             done.push(sr);
             metrics::exec(2, op_code(first), Res::Refused.code(), 0, 0);
@@ -179,18 +201,18 @@ impl Executor {
                     break;
                 }
                 let began = self.fx.clock.now();
-                let (sr, text) = if self.late(&t) {
+                let (sr, text, tail) = if self.late(&t) {
                     let first = ops_of(&step.action).first().copied().unwrap_or(OpKind::OpenUrl);
-                    let sr = StepResult { first, res: Res::Deadline, tail: Tail::None };
+                    let sr = StepResult { op: first, res: Res::Deadline };
                     let text = result_text(&sr, false);
-                    (sr, text)
+                    (sr, text, Tail::None)
                 } else {
                     (t.ui)(Ui::Working { i: i + 1, n: steps.len(), action: &step.action });
                     self.step(&mut t, step)
                 };
                 let ms = self.fx.clock.now().saturating_duration_since(began).as_millis() as u64;
-                metrics::exec(if sr.res.ok() { 1 } else { 2 }, op_code(sr.first), sr.res.code(), ms, t.retries);
-                let go_on = sr.res == Res::NotYet || (sr.res.ok() && sr.tail != Tail::NeedsOk);
+                metrics::exec(if sr.res.ok() { 1 } else { 2 }, op_code(sr.op), sr.res.code(), ms, t.retries);
+                let go_on = sr.res == Res::NotYet || (sr.res.ok() && tail != Tail::NeedsOk);
                 done.push(sr);
                 texts.push(text);
                 if !go_on {
@@ -237,12 +259,12 @@ impl Executor {
     }
 
     /// One step: the risk gate, then its first op. Only the first op runs in step 6.
-    fn step(&self, t: &mut Task<'_>, step: &Step) -> (StepResult, String) {
+    fn step(&self, t: &mut Task<'_>, step: &Step) -> (StepResult, String, Tail) {
         let a = &step.action;
         let ops = ops_of(a);
         let Some(&first) = ops.first() else {
-            let sr = StepResult { first: OpKind::OpenUrl, res: Res::Failed, tail: Tail::None };
-            return (sr, result_text(&sr, false));
+            let sr = StepResult { op: OpKind::OpenUrl, res: Res::Failed };
+            return (sr, result_text(&sr, false), Tail::None);
         };
         let tail = match ops.get(1..) {
             Some(rest) if !rest.is_empty() => {
@@ -271,10 +293,10 @@ impl Executor {
                 _ => Res::Failed,
             }
         };
-        let sr = StepResult { first, res, tail };
+        let sr = StepResult { op: first, res };
         let guests = matches!(a, Action::CalendarNewEvent { guests, .. } if !guests.is_empty());
         let text = extra.unwrap_or_else(|| result_text(&sr, guests));
-        (sr, text)
+        (sr, text, tail)
     }
 
     /// Media key and app open/switch: the step-3 effects. The app comes from the installed list, never

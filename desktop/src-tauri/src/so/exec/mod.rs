@@ -44,17 +44,14 @@ pub struct ExecConfig {
     pub yt_wait: Duration,
     pub page_wait: Duration,
     pub task_deadline: Duration,
+    /// 7a: the AI draft call, the read-only `docs_check`, and `cal_save` (extension worst case 15 s + 12 s + slack).
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub draft_wait: Duration,
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub docs_check_wait: Duration,
+    #[allow(dead_code)] // 7a stub: used when wired
+    pub cal_wait: Duration,
 }
-
-/// 7a waits (draft 40 s, `docs_check` 5 s, `cal_save` 32 s = extension worst case 15 s + 12 s + slack).
-/// NOT YET `ExecConfig` fields: existing tests build `ExecConfig { .. }` without them. They become
-/// `draft_wait`, `docs_check_wait`, `cal_wait` on `ExecConfig` (and in `EXEC`) when those tests are migrated.
-#[allow(dead_code)] // 7a stub: used when wired
-pub const DRAFT_WAIT: Duration = Duration::from_secs(40);
-#[allow(dead_code)] // 7a stub: used when wired
-pub const DOCS_CHECK_WAIT: Duration = Duration::from_secs(5);
-#[allow(dead_code)] // 7a stub: used when wired
-pub const CAL_WAIT: Duration = Duration::from_secs(32);
 
 /// yt/page waits are provisional (spike Z7 set them).
 pub const EXEC: ExecConfig = ExecConfig {
@@ -66,6 +63,9 @@ pub const EXEC: ExecConfig = ExecConfig {
     yt_wait: Duration::from_secs(40),
     page_wait: Duration::from_secs(20),
     task_deadline: Duration::from_secs(90),
+    draft_wait: Duration::from_secs(40),
+    docs_check_wait: Duration::from_secs(5),
+    cal_wait: Duration::from_secs(32),
 };
 
 /// The only ops that may run in step 6 (and only when `op_risk` is Safe).
@@ -164,20 +164,12 @@ impl Res {
     }
 }
 
-/// What is left after a step's first op: nothing, a safe op not built yet, or an op that needs approval.
-/// (7a plan: `Tail` is removed and `StepResult` becomes `{ op, res }`; kept for now because existing tests build both.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tail {
-    None,
-    Deferred,
-    NeedsOk,
-}
-
+/// One op's result. (7a: `first`/`tail` became `op`; the executor keeps its own private tail rule until
+/// the park logic replaces it.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepResult {
-    pub first: OpKind,
+    pub op: OpKind,
     pub res: Res,
-    pub tail: Tail,
 }
 
 pub const PAIR_TEXT: &str = "Fix connection: pair the extension in Settings → General → Chrome extension";
@@ -204,7 +196,7 @@ pub fn result_text(s: &StepResult, guests_named: bool) -> String {
         Res::Ext(R::Paused) => "Video opened but paused: press play in Chrome",
         Res::Ext(R::NoVideo) => "No playable video found for that search",
         Res::Ext(R::EditorOpen) => {
-            if s.first == OpKind::CalendarOpen {
+            if s.op == OpKind::CalendarOpen {
                 return if guests_named { format!("{CAL_TEXT}. {GUESTS_SENTENCE}") } else { CAL_TEXT.to_string() };
             }
             DOCS_TEXT
