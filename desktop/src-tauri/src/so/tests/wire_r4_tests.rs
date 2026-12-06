@@ -4,8 +4,7 @@
 //! `DeskControls` + `PanelUi` + `reshow_on_hide` over the sink's own `TaggedPanel` over a `PanelOut` fake that can be
 //! made sticky. Orchestrator decision (B1): the "Listening" cue is not shown while a review is on screen.
 //!
-//! The `seam` module at the bottom names functions the builder has not added yet; it is compiled out
-//! (`#[cfg(any())]`) until it has. The tester removes that one line; the builder never edits tests.
+//! The `seam` module at the bottom tests the tray `say_via` path and `task_started` (un-gated after round 4).
 //!
 //! Seams the tests below rely on and the builder must provide (behaviour only, no new names are called here):
 //!  * a "review on screen" flag at the panel choke point, readable by `Desk::chord` before its lock (like `busy`):
@@ -467,7 +466,6 @@ fn s2_a_task_that_parks_its_own_approval_shows_that_review_at_once() {
 }
 
 // =============================== seams the builder has not added yet ===============================
-#[cfg(any())]
 mod seam {
     use super::*;
     use crate::so::safety::activity::{on_menu_with, say_via, CLEAR_MENU_ID};
