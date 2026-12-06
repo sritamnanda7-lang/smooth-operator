@@ -277,14 +277,84 @@ fn s06_executor_calls_op_risk_and_exec_never_reads_step_risk() {
 }
 
 // ---- S7: no Handy core file, Cargo files identical ----
+#[path = "common/lock_allow.rs"]
+mod lock_allow; // shared allowlist: cookie/url/form_urlencoded audit bump, approved 2026-12-06 founder (audit fix)
+
 #[test]
 fn s07_no_core_file_changed_and_cargo_toml_and_lock_identical_to_step_5() {
-    let changed = changed_since_tag(&["desktop/src-tauri/src", "desktop/src", "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock", "desktop/package.json"], "--diff-filter=ACDMR");
+    // Cargo.lock is compared separately below, so the only tolerated difference is the approved audit bump.
+    let changed = changed_since_tag(&["desktop/src-tauri/src", "desktop/src", "desktop/src-tauri/Cargo.toml", "desktop/package.json"], "--diff-filter=ACDMR");
     let others = git_top(&["ls-files", "--others", "--exclude-standard", "--", "desktop/src-tauri/src", "desktop/src", "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock"]);
     let mut changed = changed;
     changed.extend(String::from_utf8_lossy(&others.stdout).lines().map(String::from));
     let core: Vec<&String> = changed.iter().filter(|f| !f.starts_with("desktop/src-tauri/src/so/") && !f.starts_with("desktop/src/so/")).collect();
     assert!(core.is_empty(), "core files changed (gate 9): {core:?}");
+    let old = git_top(&["show", &format!("{BASE_TAG}:desktop/src-tauri/Cargo.lock")]);
+    assert!(old.status.success(), "git show {BASE_TAG}:Cargo.lock failed");
+    let (old, new) = (String::from_utf8_lossy(&old.stdout).to_string(), read("desktop/src-tauri/Cargo.lock"));
+    let (removed, added) = lock_allow::diff_outside_approved_strict(&old, &new);
+    assert!(removed.is_empty() && added.is_empty(), "Cargo.lock differs from {BASE_TAG} beyond the approved audit bump: removed {removed:?}, added {added:?}");
+    assert_eq!(lock_allow::top_level(&old), lock_allow::top_level(&new), "Cargo.lock top-level `version` and key set must equal {BASE_TAG}");
+}
+
+#[test]
+fn s07_lock_allowlist_is_exactly_the_approved_bump_and_can_fail() {
+    use lock_allow::{Approved, CRATES_IO as REG};
+    let approved: [Approved; 3] = [
+        ("cookie", "0.18.1", "0.18.3", REG, "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"),
+        ("url", "2.5.8", "2.5.9", REG, "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"),
+        ("form_urlencoded", "1.2.2", "1.2.3", REG, "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"),
+    ];
+    assert_eq!(lock_allow::APPROVED, approved, "allowlist pins names, versions, source and checksums");
+    // (name, version, source, checksum, deps)
+    type P<'a> = (&'a str, &'a str, &'a str, &'a str, &'a [&'a str]);
+    let lock = |pk: &[P]| pk.iter().map(|(n, v, s, c, d)| format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nsource = \"{s}\"\nchecksum = \"{c}\"\ndependencies = {d:?}\n")).collect::<Vec<_>>().join("\n");
+    let [ck, ur, fu] = approved;
+    let base: [P; 4] = [("cookie", "0.18.1", REG, "a", &["x"]), ("url", "2.5.8", REG, "b", &["x"]), ("form_urlencoded", "1.2.2", REG, "c", &["x"]), ("serde", "1.0.0", REG, "d", &["x"])];
+    let bumped: [P; 4] = [("cookie", "0.18.3", REG, ck.4, &["x"]), ("url", "2.5.9", REG, ur.4, &["x"]), ("form_urlencoded", "1.2.3", REG, fu.4, &["x"]), ("serde", "1.0.0", REG, "d", &["x"])];
+    let run = |new: &[P]| lock_allow::diff_outside_approved_strict(&lock(&base), &lock(new));
+    let nv = |n: &str, v: &str| (n.to_string(), v.to_string());
+    assert_eq!(run(&bumped), (vec![], vec![]), "the approved bump alone passes");
+    assert_eq!(run(&base), (vec![], vec![]), "no change passes");
+    // an extra version change
+    let mut extra = bumped;
+    extra[3] = ("serde", "1.0.1", REG, "d2", &["x"]);
+    assert_eq!(run(&extra), (vec![nv("serde", "1.0.0")], vec![nv("serde", "1.0.1")]), "an extra version change is reported");
+    // a different target version for cookie
+    let mut other = bumped;
+    other[0] = ("cookie", "0.18.4", REG, "a3", &["x"]);
+    assert_eq!(run(&other), (vec![nv("cookie", "0.18.1")], vec![nv("cookie", "0.18.4")]), "a different cookie target is reported");
+    // an added package
+    let mut added = bumped.to_vec();
+    added.push(("evil", "0.1.0", REG, "e", &[]));
+    assert_eq!(run(&added), (vec![], vec![nv("evil", "0.1.0")]), "an added package is reported");
+    // a removed package, and a checksum-only change for a non-listed package
+    assert_eq!(run(&bumped[..3]).0, vec![nv("serde", "1.0.0")], "a removed package is reported");
+    let mut sum = bumped;
+    sum[3] = ("serde", "1.0.0", REG, "tampered", &["x"]);
+    assert_eq!(run(&sum).1, vec![nv("serde", "1.0.0")], "a checksum change for a non-listed package is reported");
+    // source-only change, on a non-listed package and on an approved target
+    let mut src = bumped;
+    src[3] = ("serde", "1.0.0", "git+https://evil.example/serde", "d", &["x"]);
+    assert_eq!(run(&src).1, vec![nv("serde", "1.0.0")], "a source-only change is reported");
+    let mut src = bumped;
+    src[1] = ("url", "2.5.9", "git+https://evil.example/url", ur.4, &["x"]);
+    assert_eq!(run(&src), (vec![nv("url", "2.5.8")], vec![nv("url", "2.5.9")]), "an approved version from another source is reported");
+    // dependencies-only change, on a non-listed package and on an approved target
+    let mut dep = bumped;
+    dep[3] = ("serde", "1.0.0", REG, "d", &["x", "evil"]);
+    assert_eq!(run(&dep).1, vec![nv("serde", "1.0.0")], "a dependencies-only change is reported");
+    let mut dep = bumped;
+    dep[0] = ("cookie", "0.18.3", REG, ck.4, &["x", "evil"]);
+    assert_eq!(run(&dep), (vec![nv("cookie", "0.18.1")], vec![nv("cookie", "0.18.3")]), "an approved bump with changed dependencies is reported");
+    // approved name+version with the wrong checksum
+    let mut wrong = bumped;
+    wrong[2] = ("form_urlencoded", "1.2.3", REG, "tampered", &["x"]);
+    assert_eq!(run(&wrong), (vec![nv("form_urlencoded", "1.2.2")], vec![nv("form_urlencoded", "1.2.3")]), "an approved version with the wrong checksum is reported");
+    // top-level version / key set
+    let (a, b) = (lock_allow::top_level("version = 4\n[[package]]\nname = \"a\"\n"), lock_allow::top_level("version = 3\n[[package]]\nname = \"a\"\n"));
+    assert_ne!(a, b, "a top-level version change is detected");
+    assert_ne!(a, lock_allow::top_level("version = 4\n[metadata]\nx = 1\n[[package]]\nname = \"a\"\n"), "an extra top-level key is detected");
 }
 
 // ---- S8: SPDX headers on new files ----
@@ -386,16 +456,17 @@ fn s11_the_step5_guard_can_fail() {
 }
 
 #[test]
-fn s11_step5_checks_edit_is_only_the_s06_manifest_test_with_an_exact_size() {
+fn s11_step5_checks_edit_is_only_the_s06_manifest_and_s08_lock_tests_with_an_exact_size() {
     require_tag();
     let rel = "tests/strip-checks/tests/step5_checks.rs";
     let diff = String::from_utf8_lossy(&git_top(&["diff", "-U0", BASE_TAG, "--", rel]).stdout).to_string();
     let src = fs::read_to_string(p(rel)).unwrap();
-    let allowed = [fn_lines(&src, "s06_manifest_is_mv3_with_a_key_two_permissions_and_nothing_risky")];
+    // s06 (manifest) and s08 (lock allowlist for the founder-approved audit bump, 2026-12-06) are the only edits allowed.
+    let allowed = [fn_lines(&src, "s06_manifest_is_mv3_with_a_key_two_permissions_and_nothing_risky"), fn_lines(&src, "s08_cargo_lock_gains_exactly_five_packages_and_changes_no_old_one")];
     let outside = hunks_outside(&diff, &allowed);
-    assert!(outside.is_empty(), "step5_checks.rs changed outside s06 (new-file lines {outside:?}); allowed {allowed:?}");
+    assert!(outside.is_empty(), "step5_checks.rs changed outside s06/s08 (new-file lines {outside:?}); allowed {allowed:?}");
     let count = |c: char| diff.lines().filter(|l| l.starts_with(c) && !l.starts_with("+++") && !l.starts_with("---")).count();
     assert_eq!((count('+'), count('-')), (S5_ADDED, S5_REMOVED), "the exact edit size is pinned: another line needs a reviewer");
 }
-const S5_ADDED: usize = 7;
-const S5_REMOVED: usize = 6;
+const S5_ADDED: usize = 10; // s06 manifest edit (7) + s08 lock allowlist (3)
+const S5_REMOVED: usize = 10; // s06 manifest edit (6) + s08 lock allowlist (4)
