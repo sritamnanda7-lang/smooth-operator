@@ -215,11 +215,44 @@ fn s01_manifest_permissions_hosts_and_forbidden_keys() {
     assert_eq!(m["key"], then["key"], "the key (and so the extension ID) must not change");
 }
 
+
+/// 1-based (start, end) lines of `function name(` in a JS file (brace matching; strings with braces are not expected in page.js).
+fn js_fn_lines(src: &str, name: &str) -> (usize, usize) {
+    let lines: Vec<&str> = src.lines().collect();
+    let at = lines.iter().position(|l| l.contains(&format!("function {name}("))).unwrap_or_else(|| panic!("function {name} not found in page.js"));
+    let (mut depth, mut seen) = (0i32, false);
+    for (i, l) in lines.iter().enumerate().skip(at) {
+        for c in l.chars() {
+            match c {
+                '{' => {
+                    depth += 1;
+                    seen = true;
+                }
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if seen && depth == 0 {
+            return (at + 1, i + 1);
+        }
+    }
+    panic!("unbalanced braces in function {name}")
+}
+
 // ---- S2: no MAIN world, no clicks / events / clipboard ----
 #[test]
 fn s02_no_main_world_no_clicks_events_or_clipboard() {
     assert_none("MAIN world or world: key", ext_hits(&["\"MAIN\"", "'MAIN'", "world:", "world :"], None));
-    assert_none("click / event / clipboard API", ext_hits(&[".click(", "dispatchEvent", "KeyboardEvent", "MouseEvent", "execCommand", "navigator.clipboard"], None));
+    // 7a (plan "s6 check edits", E5): the one allowed `.click(` is inside `calClick` in lib/page.js; no submit/focus either.
+    assert_none("event / clipboard / submit / focus API", ext_hits(&["dispatchEvent", "KeyboardEvent", "MouseEvent", "execCommand", "navigator.clipboard", "requestSubmit", ".submit(", ".focus("], None));
+    let clicks = ext_hits(&[".click("], None);
+    assert_eq!(clicks.len(), 1, "exactly one .click( in the extension, inside calClick: {clicks:?}");
+    let (cf, cl) = clicks[0].rsplit_once(':').expect("file:line");
+    assert!(cf.ends_with("lib/page.js"), "the click lives in lib/page.js, found in {cf}");
+    let page = read(&format!("{EXT}/lib/page.js"));
+    let (a, b) = js_fn_lines(&page, "calClick");
+    let n: usize = cl.parse().unwrap();
+    assert!(n >= a && n <= b, "the .click( at line {n} must sit inside calClick (lines {a}-{b})");
     assert!(ext_code(&["js"]).iter().any(|(f, _, l)| f.ends_with("tasks.js") && l.contains("executeScript")), "positive control: tasks.js injects with executeScript");
 }
 
@@ -287,7 +320,8 @@ fn s07_no_core_file_changed_and_cargo_toml_and_lock_identical_to_step_5() {
     let others = git_top(&["ls-files", "--others", "--exclude-standard", "--", "desktop/src-tauri/src", "desktop/src", "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock"]);
     let mut changed = changed;
     changed.extend(String::from_utf8_lossy(&others.stdout).lines().map(String::from));
-    let core: Vec<&String> = changed.iter().filter(|f| !f.starts_with("desktop/src-tauri/src/so/") && !f.starts_with("desktop/src/so/")).collect();
+    // 7a (FQ2, founder-approved gate 9 breach): `tray.rs` gains the "Clear activity log" item. Step7a_checks X1 pins it as the only core file.
+    let core: Vec<&String> = changed.iter().filter(|f| !f.starts_with("desktop/src-tauri/src/so/") && !f.starts_with("desktop/src/so/") && f.as_str() != "desktop/src-tauri/src/tray.rs").collect();
     assert!(core.is_empty(), "core files changed (gate 9): {core:?}");
     let old = git_top(&["show", &format!("{BASE_TAG}:desktop/src-tauri/Cargo.lock")]);
     assert!(old.status.success(), "git show {BASE_TAG}:Cargo.lock failed");
@@ -300,18 +334,19 @@ fn s07_no_core_file_changed_and_cargo_toml_and_lock_identical_to_step_5() {
 #[test]
 fn s07_lock_allowlist_is_exactly_the_approved_bump_and_can_fail() {
     use lock_allow::{Approved, CRATES_IO as REG};
-    let approved: [Approved; 3] = [
+    let approved: [Approved; 4] = [
         ("cookie", "0.18.1", "0.18.3", REG, "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"),
         ("url", "2.5.8", "2.5.9", REG, "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"),
         ("form_urlencoded", "1.2.2", "1.2.3", REG, "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"),
+        ("serde_json", "1.0.149", "1.0.157", REG, "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"),
     ];
     assert_eq!(lock_allow::APPROVED, approved, "allowlist pins names, versions, source and checksums");
     // (name, version, source, checksum, deps)
     type P<'a> = (&'a str, &'a str, &'a str, &'a str, &'a [&'a str]);
     let lock = |pk: &[P]| pk.iter().map(|(n, v, s, c, d)| format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nsource = \"{s}\"\nchecksum = \"{c}\"\ndependencies = {d:?}\n")).collect::<Vec<_>>().join("\n");
-    let [ck, ur, fu] = approved;
-    let base: [P; 4] = [("cookie", "0.18.1", REG, "a", &["x"]), ("url", "2.5.8", REG, "b", &["x"]), ("form_urlencoded", "1.2.2", REG, "c", &["x"]), ("serde", "1.0.0", REG, "d", &["x"])];
-    let bumped: [P; 4] = [("cookie", "0.18.3", REG, ck.4, &["x"]), ("url", "2.5.9", REG, ur.4, &["x"]), ("form_urlencoded", "1.2.3", REG, fu.4, &["x"]), ("serde", "1.0.0", REG, "d", &["x"])];
+    let [ck, ur, fu, sj] = approved;
+    let base: [P; 5] = [("cookie", "0.18.1", REG, "a", &["x"]), ("url", "2.5.8", REG, "b", &["x"]), ("form_urlencoded", "1.2.2", REG, "c", &["x"]), ("serde", "1.0.0", REG, "d", &["x"]), ("serde_json", "1.0.149", REG, "e", &["x"])];
+    let bumped: [P; 5] = [("cookie", "0.18.3", REG, ck.4, &["x"]), ("url", "2.5.9", REG, ur.4, &["x"]), ("form_urlencoded", "1.2.3", REG, fu.4, &["x"]), ("serde", "1.0.0", REG, "d", &["x"]), ("serde_json", "1.0.157", REG, sj.4, &["x"])];
     let run = |new: &[P]| lock_allow::diff_outside_approved_strict(&lock(&base), &lock(new));
     let nv = |n: &str, v: &str| (n.to_string(), v.to_string());
     assert_eq!(run(&bumped), (vec![], vec![]), "the approved bump alone passes");
@@ -329,7 +364,7 @@ fn s07_lock_allowlist_is_exactly_the_approved_bump_and_can_fail() {
     added.push(("evil", "0.1.0", REG, "e", &[]));
     assert_eq!(run(&added), (vec![], vec![nv("evil", "0.1.0")]), "an added package is reported");
     // a removed package, and a checksum-only change for a non-listed package
-    assert_eq!(run(&bumped[..3]).0, vec![nv("serde", "1.0.0")], "a removed package is reported");
+    assert_eq!(run(&bumped[..3]).0, vec![nv("serde", "1.0.0"), nv("serde_json", "1.0.149")], "removed packages are reported");
     let mut sum = bumped;
     sum[3] = ("serde", "1.0.0", REG, "tampered", &["x"]);
     assert_eq!(run(&sum).1, vec![nv("serde", "1.0.0")], "a checksum change for a non-listed package is reported");
@@ -351,6 +386,16 @@ fn s07_lock_allowlist_is_exactly_the_approved_bump_and_can_fail() {
     let mut wrong = bumped;
     wrong[2] = ("form_urlencoded", "1.2.3", REG, "tampered", &["x"]);
     assert_eq!(run(&wrong), (vec![nv("form_urlencoded", "1.2.2")], vec![nv("form_urlencoded", "1.2.3")]), "an approved version with the wrong checksum is reported");
+    // serde_json: any other target, a wrong checksum or a changed dependency list is reported
+    let mut sjo = bumped;
+    sjo[4] = ("serde_json", "1.0.158", REG, "e2", &["x"]);
+    assert_eq!(run(&sjo), (vec![nv("serde_json", "1.0.149")], vec![nv("serde_json", "1.0.158")]), "a different serde_json target is reported");
+    let mut sjs = bumped;
+    sjs[4] = ("serde_json", "1.0.157", REG, "tampered", &["x"]);
+    assert_eq!(run(&sjs), (vec![nv("serde_json", "1.0.149")], vec![nv("serde_json", "1.0.157")]), "serde_json with the wrong checksum is reported");
+    let mut sjd = bumped;
+    sjd[4] = ("serde_json", "1.0.157", REG, sj.4, &["x", "evil"]);
+    assert_eq!(run(&sjd), (vec![nv("serde_json", "1.0.149")], vec![nv("serde_json", "1.0.157")]), "serde_json with changed dependencies is reported");
     // top-level version / key set
     let (a, b) = (lock_allow::top_level("version = 4\n[[package]]\nname = \"a\"\n"), lock_allow::top_level("version = 3\n[[package]]\nname = \"a\"\n"));
     assert_ne!(a, b, "a top-level version change is detected");
@@ -461,12 +506,12 @@ fn s11_step5_checks_edit_is_only_the_s06_manifest_and_s08_lock_tests_with_an_exa
     let rel = "tests/strip-checks/tests/step5_checks.rs";
     let diff = String::from_utf8_lossy(&git_top(&["diff", "-U0", BASE_TAG, "--", rel]).stdout).to_string();
     let src = fs::read_to_string(p(rel)).unwrap();
-    // s06 (manifest) and s08 (lock allowlist for the founder-approved audit bump, 2026-12-06) are the only edits allowed.
-    let allowed = [fn_lines(&src, "s06_manifest_is_mv3_with_a_key_two_permissions_and_nothing_risky"), fn_lines(&src, "s08_cargo_lock_gains_exactly_five_packages_and_changes_no_old_one")];
+    // s06 (manifest) and s08 (lock allowlist for the founder-approved audit bump, 2026-12-06) and s10 (tray.rs allowed: 7a FQ2, founder-approved 16/15 gate 9 breach, 2026-11-20) are the only edits allowed.
+    let allowed = [fn_lines(&src, "s06_manifest_is_mv3_with_a_key_two_permissions_and_nothing_risky"), fn_lines(&src, "s08_cargo_lock_gains_exactly_five_packages_and_changes_no_old_one"), fn_lines(&src, "s10_only_the_three_approved_handy_core_files_change_since_step_4")];
     let outside = hunks_outside(&diff, &allowed);
     assert!(outside.is_empty(), "step5_checks.rs changed outside s06/s08 (new-file lines {outside:?}); allowed {allowed:?}");
     let count = |c: char| diff.lines().filter(|l| l.starts_with(c) && !l.starts_with("+++") && !l.starts_with("---")).count();
     assert_eq!((count('+'), count('-')), (S5_ADDED, S5_REMOVED), "the exact edit size is pinned: another line needs a reviewer");
 }
-const S5_ADDED: usize = 10; // s06 manifest edit (7) + s08 lock allowlist (3)
+const S5_ADDED: usize = 12; // s06 manifest edit (7) + s08 lock allowlist (3) + s10 tray.rs allowance (2, 7a FQ2)
 const S5_REMOVED: usize = 10; // s06 manifest edit (6) + s08 lock allowlist (4)

@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: FSL-1.1-MIT
-//! Step 6: the executor. Runs the safe ops of a plan (open/switch app, media key, YouTube play, open a
-//! blank Doc, prefill a calendar event) and reports fixed texts.
-//! Plan: draft/step-6-plan.md.
+//! The executor. Runs a plan's ops (open/switch app, media key, YouTube play, Docs draft/open/paste,
+//! Calendar save) behind the risk gate: an op that needs the user's OK parks the task until an approval.
+//! Plans: draft/step-6-plan.md, draft/step-7a-plan.md.
 
 pub mod executor;
 pub mod metrics;
 pub mod ops;
+pub mod paste;
 #[cfg(target_os = "macos")]
 pub mod real;
 pub mod test_browser;
 
+use crate::so::brain::draft::DraftError;
 use crate::so::brain::plan::OpKind;
 use crate::so::link::protocol::ResultCode;
 use crate::so::link::PORT_BUSY_TEXT;
+use paste::PasteError;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -41,6 +44,10 @@ pub struct ExecConfig {
     pub yt_wait: Duration,
     pub page_wait: Duration,
     pub task_deadline: Duration,
+    /// 7a: the AI draft call, the read-only `docs_check`, and `cal_save` (extension worst case 15 s + 12 s + slack).
+    pub draft_wait: Duration,
+    pub docs_check_wait: Duration,
+    pub cal_wait: Duration,
 }
 
 /// yt/page waits are provisional (spike Z7 set them).
@@ -53,11 +60,23 @@ pub const EXEC: ExecConfig = ExecConfig {
     yt_wait: Duration::from_secs(40),
     page_wait: Duration::from_secs(20),
     task_deadline: Duration::from_secs(90),
+    draft_wait: Duration::from_secs(40),
+    docs_check_wait: Duration::from_secs(5),
+    cal_wait: Duration::from_secs(32),
 };
 
-/// The only ops that may run in step 6 (and only when `op_risk` is Safe).
-pub const RUNS_NOW: &[OpKind] =
-    &[OpKind::AppOpen, OpKind::AppSwitch, OpKind::MediaKey, OpKind::YoutubePlay, OpKind::DocsOpen, OpKind::CalendarOpen];
+/// The ops that exist (an op outside this list is "Not available yet"). Each still passes `gate(op_risk(..))`
+/// first: an op that needs the user's OK runs only after an approval.
+pub const RUNS_NOW: &[OpKind] = &[
+    OpKind::AppOpen,
+    OpKind::AppSwitch,
+    OpKind::MediaKey,
+    OpKind::YoutubePlay,
+    OpKind::DocsDraft,
+    OpKind::DocsOpen,
+    OpKind::DocsPaste,
+    OpKind::CalendarSave,
+];
 pub const RESULT_SECS: u64 = 10;
 pub const MAX_DAYS_AHEAD: i64 = 400;
 
@@ -85,6 +104,14 @@ pub enum Res {
     Refused,
     Stopped,
     Deadline,
+    /// 7a: the AI draft failed.
+    Draft(DraftError),
+    /// 7a: the paste failed or was not done.
+    Paste(PasteError),
+    /// The user skipped an approval.
+    Skipped,
+    /// The task is parked, waiting for the user's OK.
+    Awaiting,
 }
 
 impl Res {
@@ -108,6 +135,8 @@ impl Res {
                 R::Unsafe => 21,
                 R::Cancelled => 22,
                 R::Error => 23,
+                R::Saved => 24,
+                R::NotFront => 25,
             },
             Res::ChromeMissing => 30,
             Res::NotPaired => 31,
@@ -128,27 +157,23 @@ impl Res {
             Res::Refused => 46,
             Res::Stopped => 47,
             Res::Deadline => 48,
+            Res::Draft(e) => 50 + *e as u8,
+            Res::Paste(e) => 60 + *e as u8,
+            Res::Skipped => 70,
+            Res::Awaiting => 71,
         }
     }
-    /// True: Done, Ext(Playing | Ad | Paused | EditorOpen).
+    /// True: Done, Ext(Playing | Ad | Paused | EditorOpen | Saved), Awaiting.
     pub fn ok(&self) -> bool {
-        matches!(self, Res::Done | Res::Ext(ResultCode::Playing | ResultCode::Ad | ResultCode::Paused | ResultCode::EditorOpen))
+        matches!(self, Res::Done | Res::Ext(ResultCode::Playing | ResultCode::Ad | ResultCode::Paused | ResultCode::EditorOpen | ResultCode::Saved) | Res::Awaiting)
     }
 }
 
-/// What is left after a step's first op: nothing, a safe op not built yet, or an op that needs approval.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tail {
-    None,
-    Deferred,
-    NeedsOk,
-}
-
+/// One step's result: the op it ended on and how that went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepResult {
-    pub first: OpKind,
+    pub op: OpKind,
     pub res: Res,
-    pub tail: Tail,
 }
 
 pub const PAIR_TEXT: &str = "Fix connection: pair the extension in Settings → General → Chrome extension";
@@ -156,29 +181,68 @@ pub const NOT_CONNECTED_TEXT: &str = "Fix connection: open Chrome and check the 
 pub const CONNECTING_TEXT: &str = "Connecting to Chrome…";
 pub const BUSY_TEXT: &str = "Still working on the last task";
 const KEYCHAIN_TEXT: &str = "Can't read the Chrome link key from the Keychain. Unlock your Mac and try again.";
-const DOCS_TEXT: &str = "Blank Google Doc opened. Writing the text comes in a later update";
-const CAL_TEXT: &str = "Event filled in, not saved: check it in Chrome";
-const GUESTS_SENTENCE: &str = "Guests are added in a later update";
+const DOC_OPENED_TEXT: &str = "Google Doc opened";
+const PASTED_TEXT: &str = "Pasted into the new Doc: check it in Chrome";
+pub(crate) const STOPPED_TEXT: &str = "Stopped";
+const DOC_LEFT_TEXT: &str = "Stopped: a blank Google Doc was left open";
+pub(crate) const DOC_MAYBE_LEFT_TEXT: &str = "Stopped: a blank Google Doc may have been left open";
+const CAL_SAVED_TEXT: &str = "Event saved in Google Calendar";
+const CAL_INVITED_TEXT: &str = "Event saved; invitations sent";
+pub(crate) const CAL_STOPPED_TEXT: &str = "Stopped: the event may have been saved";
+pub(crate) const CAL_STOPPED_INVITED_TEXT: &str = "Stopped: the event may have been saved and invitations sent";
+pub(crate) const CAL_SLOW_TEXT: &str = "Took too long: the event may have been saved";
+const AWAITING_TEXT: &str = "Waiting for your OK";
+const SKIPPED_TEXT: &str = "Skipped";
 const LOGIN_TEXT: &str = "Google needs you in Chrome (sign-in or consent): finish it, then try again";
 const NO_ACCESS_TEXT: &str =
     "Allow the Smooth Operator extension on YouTube and Google sites: chrome://extensions → Details → Site access";
+pub(crate) const TOO_MANY_GUESTS_TEXT: &str = "Too many guests: 10 at most";
 const FAILED_TEXT: &str = "That step failed: try again";
 
+fn draft_text(e: DraftError) -> &'static str {
+    match e {
+        DraftError::NoKey => "AI not set up: Settings → General → AI",
+        DraftError::Keychain => "Allow Keychain access in the dialog, then try again",
+        DraftError::Offline => "No internet: the AI can't be reached",
+        DraftError::Timeout => "The AI took too long: try again",
+        DraftError::KeyInvalid => "The AI rejected the key: check Settings → General → AI",
+        DraftError::Busy => "Still thinking about the last one",
+        DraftError::Limit => "AI limit for this hour reached",
+        DraftError::BadReply => "The AI's reply wasn't usable: try again",
+        DraftError::Failed => "Couldn't write the text: try again",
+    }
+}
+
+fn paste_text(e: PasteError) -> &'static str {
+    match e {
+        PasteError::NotChrome => "Chrome wasn't in front: nothing pasted",
+        PasteError::NotFront => "The new Doc wasn't in front: nothing pasted",
+        PasteError::ClipboardTooBig => "Your clipboard is too big to save safely: nothing pasted",
+        PasteError::Clipboard => "Clipboard changed: nothing pasted",
+        PasteError::Keys => "Couldn't press Cmd+V: check Accessibility in System Settings, then try again",
+        PasteError::Stopped => STOPPED_TEXT,
+    }
+}
+
 /// The fixed panel text for a step result. Never contains a URL, page text or extension string.
-/// (App names and the "Not available yet" step line are added by the executor, which knows the action.)
+/// (App names, the "Not available yet" step line and the Calendar "may have been saved" texts are added by the
+/// executor, which knows the action and whether a Save was sent.)
 pub fn result_text(s: &StepResult, guests_named: bool) -> String {
     use ResultCode as R;
     let t = match s.res {
+        Res::Done if s.op == OpKind::DocsPaste => PASTED_TEXT,
         Res::Done => "Done",
         Res::Ext(R::Playing) => "Playing on YouTube",
         Res::Ext(R::Ad) => "An ad is playing; your video starts after it",
         Res::Ext(R::Paused) => "Video opened but paused: press play in Chrome",
         Res::Ext(R::NoVideo) => "No playable video found for that search",
-        Res::Ext(R::EditorOpen) => {
-            if s.first == OpKind::CalendarOpen {
-                return if guests_named { format!("{CAL_TEXT}. {GUESTS_SENTENCE}") } else { CAL_TEXT.to_string() };
+        Res::Ext(R::EditorOpen) => DOC_OPENED_TEXT,
+        Res::Ext(R::Saved) => {
+            if guests_named {
+                CAL_INVITED_TEXT
+            } else {
+                CAL_SAVED_TEXT
             }
-            DOCS_TEXT
         }
         Res::Ext(R::NeedsLogin | R::Consent) => LOGIN_TEXT,
         Res::Ext(R::NoAccess) => NO_ACCESS_TEXT,
@@ -195,9 +259,16 @@ pub fn result_text(s: &StepResult, guests_named: bool) -> String {
         Res::TooFar => "That date is too far ahead",
         Res::AppNotFound => "I couldn't find that app",
         Res::AppAmbiguous => "More than one app matches: say the full name",
-        Res::Stopped => "Stopped",
+        Res::Stopped => match s.op {
+            OpKind::DocsPaste => DOC_LEFT_TEXT,
+            _ => STOPPED_TEXT,
+        },
         Res::Deadline => "Took too long: stopped",
-        Res::Ext(R::BadCmd | R::Busy | R::Unsafe | R::Cancelled | R::Error)
+        Res::Draft(e) => draft_text(e),
+        Res::Paste(e) => paste_text(e),
+        Res::Skipped => SKIPPED_TEXT,
+        Res::Awaiting => AWAITING_TEXT,
+        Res::Ext(R::BadCmd | R::Busy | R::Unsafe | R::Cancelled | R::Error | R::NotFront)
         | Res::LinkTimeout
         | Res::Lost
         | Res::BadResult

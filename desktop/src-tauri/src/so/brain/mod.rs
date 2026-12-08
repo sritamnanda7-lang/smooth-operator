@@ -9,6 +9,7 @@ pub mod brain;
 pub mod claude;
 pub mod commands;
 pub mod config;
+pub mod draft;
 #[cfg(debug_assertions)]
 pub mod fake;
 pub mod gemini;

@@ -2,10 +2,10 @@
 //! Gemini provider. Fixed https base; the key goes in the `x-goog-api-key` header, never the URL.
 
 use super::config::valid_model;
-use super::http::{client, into_body, send};
+use super::http::{client, into_body, send, TOTAL_TIMEOUT};
 use super::keys::ApiKey;
 use super::plan::schema_for;
-use super::provider::{BrainRequest, Provider, ProviderError, ProviderId};
+use super::provider::{BrainRequest, Provider, ProviderError, ProviderId, ReplyFormat};
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{json, Value};
 
@@ -71,24 +71,34 @@ impl Provider for GeminiProvider {
         if !valid_model(model) {
             return Err(ProviderError::NotFound);
         }
-        let body = json!({
+        let mut body = json!({
             "systemInstruction": {"parts": [{"text": req.system}]},
             "contents": [{"role": "user", "parts": [{"text": req.user}]}],
             "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseJsonSchema": schema_for(ProviderId::Gemini),
                 "maxOutputTokens": GEMINI_MAX_OUTPUT_TOKENS,
                 "thinkingConfig": {"thinkingLevel": "MINIMAL"},
             },
         });
+        // A plan reply is schema-bound JSON; a draft is plain text with its own token cap and total time.
+        let total = match req.format {
+            ReplyFormat::Plan => {
+                body["generationConfig"]["responseMimeType"] = json!("application/json");
+                body["generationConfig"]["responseJsonSchema"] = schema_for(ProviderId::Gemini);
+                TOTAL_TIMEOUT
+            }
+            ReplyFormat::Text { max_tokens, total } => {
+                body["generationConfig"]["maxOutputTokens"] = json!(max_tokens);
+                total
+            }
+        };
         let url = format!("{}/v1beta/models/{model}:generateContent", self.base);
-        let http = client(self.strict)?;
+        let http = client(self.strict, total)?;
         let call = http.post(url).headers(Self::headers(secret)?).json(&body);
         extract(&into_body(ProviderId::Gemini, send(call)?)?)
     }
 
     fn check_key(&self, secret: &ApiKey) -> Result<(), ProviderError> {
-        let http = client(self.strict)?;
+        let http = client(self.strict, TOTAL_TIMEOUT)?;
         let call = http.get(format!("{}/v1beta/models", self.base)).headers(Self::headers(secret)?);
         into_body(ProviderId::Gemini, send(call)?).map(|_| ())
     }

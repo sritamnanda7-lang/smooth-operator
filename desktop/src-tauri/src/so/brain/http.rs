@@ -3,7 +3,7 @@
 //! The key is only ever a header marked sensitive; never part of a URL. Nothing here logs.
 
 use super::provider::{ProviderError, ProviderId};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct RetryPolicy {
     pub max_attempts: u32,
@@ -23,11 +23,12 @@ pub const MAX_BODY: usize = 65_536;
 /// A new client for one call (dropped after it, so no idle pool threads). Redirects are off: a key
 /// never follows a redirect. `strict` = https only; shipped code always passes `true`, and only the
 /// provider tests (`with_base`, a local plain-http server) pass `false`.
-pub fn client(strict: bool) -> Result<reqwest::Client, ProviderError> {
+/// `total` is the time for the whole exchange: `TOTAL_TIMEOUT` for a plan, longer for the Docs writer.
+pub fn client(strict: bool, total: Duration) -> Result<reqwest::Client, ProviderError> {
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(TOTAL_TIMEOUT);
+        .timeout(total);
     let builder = if strict { builder.https_only(true) } else { builder };
     builder.build().map_err(|_| ProviderError::Offline)
 }
@@ -40,6 +41,16 @@ pub fn map_transport(e: &reqwest::Error) -> ProviderError {
         ProviderError::Offline
     } else {
         ProviderError::BadReply
+    }
+}
+
+/// How long to wait before a retry of `err`, or nothing if `err` is not retried: a 5xx and a 429 without
+/// `Retry-After` wait the backoff; a 429 waits its `Retry-After` if that is at most `max_retry_after`.
+fn retry_wait(p: &RetryPolicy, err: &ProviderError) -> Option<Duration> {
+    match err {
+        ProviderError::Server(_) | ProviderError::RateLimited { retry_after_s: None } => Some(p.backoff),
+        ProviderError::RateLimited { retry_after_s: Some(s) } => Some(Duration::from_secs(*s)).filter(|w| *w <= p.max_retry_after),
+        _ => None,
     }
 }
 
@@ -59,18 +70,34 @@ pub fn with_retry<T, F: FnMut() -> Result<T, ProviderError>>(
         if attempt >= p.max_attempts {
             return Err(err);
         }
-        let wait = match &err {
-            ProviderError::Server(_) => p.backoff,
-            ProviderError::RateLimited { retry_after_s: None } => p.backoff,
-            ProviderError::RateLimited { retry_after_s: Some(s) } => {
-                let wait = Duration::from_secs(*s);
-                if wait > p.max_retry_after {
-                    return Err(err);
-                }
-                wait
-            }
-            _ => return Err(err),
+        let Some(wait) = retry_wait(p, &err) else { return Err(err) };
+        sleep(wait);
+        attempt += 1;
+    }
+}
+
+/// Like `with_retry`, but a retry (5xx or 429) only happens if its wait still ends at or before `deadline`
+/// (`now` is injected like `sleep`); otherwise the error so far is returned. Used by the draft call (7a).
+pub fn with_retry_until<T, F: FnMut() -> Result<T, ProviderError>>(
+    p: &RetryPolicy,
+    sleep: &dyn Fn(Duration),
+    now: &dyn Fn() -> Instant,
+    deadline: Instant,
+    mut f: F,
+) -> Result<T, ProviderError> {
+    let mut attempt = 1;
+    loop {
+        let err = match f() {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
         };
+        if attempt >= p.max_attempts {
+            return Err(err);
+        }
+        let Some(wait) = retry_wait(p, &err) else { return Err(err) };
+        if now() + wait > deadline {
+            return Err(err);
+        }
         sleep(wait);
         attempt += 1;
     }

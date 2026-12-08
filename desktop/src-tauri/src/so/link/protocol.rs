@@ -29,7 +29,7 @@ pub enum ExtMsg {
     Result { id: u32, r: ResultCode, ms: u32 },
 }
 
-/// The 14 result codes the extension may answer with (step 6). Never page text, titles, URLs or ids.
+/// The 14 result codes (16 with 7a: `Saved`, `NotFront`) the extension may answer with (step 6). Never page text, titles, URLs or ids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultCode {
     Playing,
@@ -46,6 +46,10 @@ pub enum ResultCode {
     Unsafe,
     Cancelled,
     Error,
+    /// 7a: `cal_save` finished (the editor URL was left after Save).
+    Saved,
+    /// 7a: `docs_check` found the new Doc is not the front tab.
+    NotFront,
 }
 
 /// A command for the extension (step 6). URLs are built by `exec::ops`, never from page data.
@@ -53,7 +57,10 @@ pub enum ResultCode {
 pub enum Command {
     YtPlay { url: String },
     DocsOpen,
-    CalOpen { url: String },
+    /// 7a: open the frozen editor URL, click Save (and Send when there are guests).
+    CalSave { url: String },
+    /// 7a: read-only check that the new Doc is the front tab.
+    DocsCheck,
 }
 
 pub const MAX_CMD_ID: u32 = 2_147_483_647;
@@ -66,7 +73,8 @@ pub fn cmd_json(id: u32, c: &Command) -> String {
     match c {
         Command::YtPlay { url } => json!({"t":"cmd","v":v,"id":id,"op":"yt_play","url":url}),
         Command::DocsOpen => json!({"t":"cmd","v":v,"id":id,"op":"docs_open"}),
-        Command::CalOpen { url } => json!({"t":"cmd","v":v,"id":id,"op":"cal_open","url":url}),
+        Command::CalSave { url } => json!({"t":"cmd","v":v,"id":id,"op":"cal_save","url":url}),
+        Command::DocsCheck => json!({"t":"cmd","v":v,"id":id,"op":"docs_check"}),
     }
     .to_string()
 }
@@ -77,7 +85,7 @@ pub fn cancel_json(id: u32) -> String {
 }
 
 impl ResultCode {
-    /// Exactly the 14 fixed names; anything else (also other case) is refused.
+    /// Exactly the 16 fixed names; anything else (also other case) is refused.
     fn from_name(s: &str) -> Option<Self> {
         Some(match s {
             "playing" => Self::Playing,
@@ -94,6 +102,8 @@ impl ResultCode {
             "unsafe" => Self::Unsafe,
             "cancelled" => Self::Cancelled,
             "error" => Self::Error,
+            "saved" => Self::Saved,
+            "not_front" => Self::NotFront,
             _ => return None,
         })
     }

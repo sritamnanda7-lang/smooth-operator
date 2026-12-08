@@ -2,7 +2,8 @@
 //! T1-T15, T28-T30: detector + session through the pure `Engine`. No threads, injected time.
 use crate::so::hotkey::detector::{DetOut, Detector};
 use crate::so::hotkey::session::Mode::{FreeTalk, PushToTalk};
-use crate::so::hotkey::session::TalkEvent::{self, Cancelled, Started, Stopped};
+use crate::so::hotkey::session::TalkEvent::{self, Cancelled, Chord, Started, Stopped};
+use crate::so::safety::approval::ChordKey;
 use crate::so::hotkey::Engine;
 use crate::so::settings::HotkeyChoice;
 use handy_keys::{Key, KeyEvent, Modifiers};
@@ -272,29 +273,47 @@ fn t13_modifier_during_push_to_talk_cancels() {
     assert_eq!(out, vec![Cancelled(PushToTalk)]);
 }
 
+/// 7a: Enter/Esc with the hotkey held are chords (approve / skip), no longer "ignored" keys: one `Chord` per
+/// press, and a chord press never becomes a talk. (Step-6 text: "never cancel"; the intent that a plain
+/// Enter/Esc press does not break a talk's own key logic is kept: release after a chord ends nothing.)
 #[test]
-fn t14_enter_and_esc_never_cancel_before_or_during_hold() {
-    for key in [Key::Return, Key::KeypadEnter, Key::Escape] {
+fn t14_enter_and_esc_before_the_hold_are_a_chord_and_the_press_never_becomes_a_talk() {
+    for (key, want) in [(Key::Return, ChordKey::Enter), (Key::KeypadEnter, ChordKey::Enter), (Key::Escape, ChordKey::Esc)] {
         let mut r = Rig::new(HotkeyChoice::Fn);
         assert!(r.down(0).is_empty());
-        assert!(r.key_held(key, true, 40).is_empty());
+        let t0 = r.at(0);
+        assert_eq!(r.key_held(key, true, 40), vec![Chord(want, t0)], "{key:?}: one chord with the press start");
         assert!(r.key_held(key, false, 60).is_empty());
-        assert_eq!(r.tick(320), vec![Started(PushToTalk)], "{key:?} before hold");
-        assert!(r.key_held(key, true, 400).is_empty(), "{key:?} during hold");
-        assert!(r.key_held(key, false, 420).is_empty());
-        assert_eq!(r.up(900), vec![Stopped(PushToTalk)]);
+        assert!(r.tick(320).is_empty(), "{key:?}: the press became a chord, not a hold");
+        assert!(r.up(900).is_empty(), "{key:?}: nothing to stop");
     }
 }
 
 #[test]
-fn t14_enter_esc_do_not_cancel_free_talk_press() {
+fn t14_a_chord_after_the_hold_cancels_push_to_talk_and_still_reports_the_chord() {
+    for (key, want) in [(Key::Return, ChordKey::Enter), (Key::Escape, ChordKey::Esc)] {
+        let mut r = Rig::new(HotkeyChoice::Fn);
+        r.down(0);
+        assert_eq!(r.tick(310), vec![Started(PushToTalk)]);
+        let t0 = r.at(0);
+        let out = r.key_held(key, true, 400);
+        assert!(out.contains(&Cancelled(PushToTalk)), "{key:?}: {out:?}");
+        assert!(out.contains(&Chord(want, t0)), "{key:?}: {out:?}");
+        assert!(r.key_held(key, false, 420).is_empty());
+        assert!(r.up(900).is_empty(), "nothing after a cancel");
+    }
+}
+
+#[test]
+fn t14_a_chord_in_the_press_of_a_free_talk_does_not_end_the_talk() {
     let mut r = Rig::new(HotkeyChoice::Fn);
-    r.start_free(0);
-    assert!(r.key_held(Key::Return, true, 280).is_empty());
-    assert!(r.key_held(Key::Escape, true, 290).is_empty());
-    assert!(r.up(320).is_empty());
+    r.free_running(0);
     assert!(r.down(2000).is_empty());
-    assert_eq!(r.up(2060), vec![Stopped(FreeTalk)], "free-talk survived Enter/Esc");
+    let out = r.key_held(Key::Return, true, 2030);
+    assert_eq!(out, vec![Chord(ChordKey::Enter, r.at(2000))]);
+    assert!(r.up(2060).is_empty(), "release after a chord does not end free-talk");
+    assert!(r.down(4000).is_empty());
+    assert_eq!(r.up(4060), vec![Stopped(FreeTalk)], "free-talk survived the chord, a clean tap ends it");
 }
 
 #[test]
@@ -430,12 +449,16 @@ fn t29_detector_hold_dirty_double_tap_outputs() {
 }
 
 #[test]
-fn t29_enter_esc_are_not_dirty_in_detector() {
+fn t29_enter_esc_are_chords_not_dirty_in_detector() {
     let t0 = Instant::now();
     let mut d = Detector::new(FN);
     d.feed(&modev(FN, true, FN), t0);
-    assert!(d.feed(&keyev(FN, Key::Return, true), t0 + Duration::from_millis(30)).is_empty());
-    assert!(d.feed(&keyev(FN, Key::Escape, true), t0 + Duration::from_millis(40)).is_empty());
+    assert_eq!(d.feed(&keyev(FN, Key::Return, true), t0 + Duration::from_millis(30)), vec![DetOut::Chord(ChordKey::Enter)]);
+    // 7a: one chord per press; a chord is never `Dirty`.
+    assert!(!d.feed(&keyev(FN, Key::Escape, true), t0 + Duration::from_millis(40)).contains(&DetOut::Dirty));
+    let mut d2 = Detector::new(FN);
+    d2.feed(&modev(FN, true, FN), t0);
+    assert_eq!(d2.feed(&keyev(FN, Key::Escape, true), t0 + Duration::from_millis(30)), vec![DetOut::Chord(ChordKey::Esc)]);
 }
 
 // ---------- T30: lost key-up ----------

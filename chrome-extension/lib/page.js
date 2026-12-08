@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: FSL-1.1-MIT
 // Functions injected into a YouTube page with chrome.scripting.executeScript (isolated world). Only a
 // function's source text is sent, so each one must stay self-contained: no imports, no closures, no
-// browser extension API. They only read the page: no click, no typing, no events. Page text is untrusted,
+// browser extension API. They only read the page, except calClick (the one click in the extension: the
+// Calendar Save button, or Send in the invitation dialog): no typing, no events. Page text is untrusted,
 // so they return fixed words and small numbers, never a title, URL or video id read from the page text
 // (the one id returned by ytScan passed an 11-character check inside the page function).
 
@@ -16,6 +17,12 @@ export const SEL = {
   consent: "ytd-consent-bump-v2-lightbox, tp-yt-paper-dialog form[action*='consent.youtube.com']",
   video: "#movie_player video",
   adShowing: "#movie_player.ad-showing",
+  // Spikes Y1/Y2/Y8 (2026-12-08): Calendar's Save button, the buttons of the invitation dialog, the Docs editor.
+  calSave: `button#xSaveBu, button[aria-label="Save"]`,
+  calSend: `[role="dialog"] button`,
+  docsEditor: "#docs-editor .kix-appview-editor",
+  docsFrame: "iframe.docs-texteventtarget-iframe",
+  docsCursor: ".kix-cursor",
 };
 
 /** @returns {{s: "found", id: string} | {s: "none"} | {s: "wait"} | {s: "consent"}} */
@@ -78,5 +85,44 @@ export async function ytPlay(sel, expectedId) {
     return "played";
   } catch {
     return "error";
+  }
+}
+
+/**
+ * Clicks Calendar's Save button (which = "save") or the "Send" button of the invitation dialog (which = "send"), once.
+ * Nothing else is ever clicked. The page answers with a fixed word only.
+ * @returns {{s: "clicked" | "none" | "disabled"}}
+ */
+export function calClick(sel, which) {
+  try {
+    if (location.hostname !== "calendar.google.com" || !location.pathname.includes("/r/eventedit")) return { s: "none" };
+    const shown = (el) => {
+      if (getComputedStyle(el).visibility === "hidden") return false;
+      for (let n = el; n && n.nodeType === 1; n = n.parentElement) if (getComputedStyle(n).display === "none" || n.getAttribute("aria-hidden") === "true") return false;
+      return true;
+    };
+    let button = null;
+    if (which === "save") {
+      button = Array.from(document.querySelectorAll(sel.calSave)).find(shown) || null;
+    } else if (which === "send") {
+      const ok = (b) => (b.textContent || "").trim() === "Send" && shown(b) && /send invitation emails/i.test((b.closest('[role="dialog"]') || {}).textContent || "");
+      button = Array.from(document.querySelectorAll(sel.calSend)).find(ok) || null;
+    }
+    if (!button) return { s: "none" };
+    if (button.disabled || button.getAttribute("aria-disabled") === "true") return { s: "disabled" };
+    button.click();
+    return { s: "clicked" };
+  } catch {
+    return { s: "none" };
+  }
+}
+
+/** True when the Docs editor is on screen, its text-event iframe has the focus and the caret exists. @returns {boolean} */
+export function docsReady(sel) {
+  try {
+    const active = document.activeElement;
+    return !!document.querySelector(sel.docsEditor) && !!active && active.matches(sel.docsFrame) && !!document.querySelector(sel.docsCursor);
+  } catch {
+    return false;
   }
 }

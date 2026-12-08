@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: FSL-1.1-MIT
-// Step 6 E1: chrome-extension/lib/cmd.js. Everything the app sends as a command is untrusted until `parseCmd` accepts it.
+// Step 6 E1 (7a: cal_open became cal_save, which may carry `add`; E1 of the 7a plan): chrome-extension/lib/cmd.js. Everything the app sends as a command is untrusted until `parseCmd` accepts it.
 // Rules: exact origin and path, no credentials/hash/port, exact query keys in order, lengths in CODE POINTS, no control
 // characters, calendar dates in a window. A bad command with a valid id still returns that id (the link answers bad_cmd).
 import { readFileSync } from "node:fs";
@@ -35,7 +35,7 @@ describe("E1 cpLen counts code points", () => {
   });
 });
 
-describe("E1 parseCmd accepts the three shapes", () => {
+describe("E1 parseCmd accepts the shapes (yt_play, docs_open, cal_save)", () => {
   it("yt_play: id, op, url and the decoded query", () => {
     const r = parseCmd(msg({ op: "yt_play", url: YT }), NOW) as any;
     expect(r.ok).toBe(true);
@@ -50,9 +50,9 @@ describe("E1 parseCmd accepts the three shapes", () => {
     expect(r.cmd.op).toBe("docs_open");
     expect(r.cmd.url).toBeUndefined();
   });
-  it("cal_open: the url, with / raw or %2F in dates", () => {
+  it("cal_save: the url, with / raw or %2F in dates", () => {
     for (const u of [cal(), cal().replaceAll("/2026", "%2F2026")]) {
-      const r = parseCmd(msg({ op: "cal_open", url: u }), NOW) as any;
+      const r = parseCmd(msg({ op: "cal_save", url: u }), NOW) as any;
       expect(r.ok, u).toBe(true);
       expect(r.cmd.url).toBe(u);
     }
@@ -60,7 +60,7 @@ describe("E1 parseCmd accepts the three shapes", () => {
   it("the A8 title of 100 x 𝄞 (200 UTF-16 units, 100 code points) is accepted; 120 x 𝄞 as a search is accepted", () => {
     const t = "𝄞".repeat(100);
     expect(t.length).toBe(200);
-    expect((parseCmd(msg({ op: "cal_open", url: cal(t) }), NOW) as any).ok).toBe(true);
+    expect((parseCmd(msg({ op: "cal_save", url: cal(t) }), NOW) as any).ok).toBe(true);
     expect((parseCmd(msg({ op: "yt_play", url: yt("𝄞".repeat(120)) }), NOW) as any).ok).toBe(true);
   });
   it("boundaries: 1 and 120 code points of query, 1 and 100 of title, 480 minutes, start within the window", () => {
@@ -109,7 +109,7 @@ describe("N1 only canonical URLs (new URL(s).href === s)", () => {
     ];
     for (const u of cals) {
       expect(checkCalUrl(u, NOW), JSON.stringify(u)).toBe(false);
-      bad(msg({ op: "cal_open", url: u }));
+      bad(msg({ op: "cal_save", url: u }));
     }
   });
 });
@@ -130,7 +130,7 @@ describe("E1 parseCmd rejects, and keeps a valid id", () => {
     bad(msg({ op: "docs_open", url: "https://docs.new/" }));
     bad(msg({ op: "yt_play", url: YT, extra: 1 }));
     bad(msg({ op: "yt_play" }));
-    bad(msg({ op: "cal_open" }));
+    bad(msg({ op: "cal_save" }));
     bad(msg({ op: "yt_play", url: 5 }));
     bad({ t: "cmd", v: 2, id: 7, op: "docs_open" });
     bad({ t: "cmd", id: 7, op: "docs_open" });
@@ -195,7 +195,7 @@ describe("E1 parseCmd rejects, and keeps a valid id", () => {
       [cal().replaceAll("/calendar/render", "/calendar/r/eventedit"), "eventedit path"],
       [`${base}?text=Review&action=TEMPLATE&dates=${d}`, "keys out of order"],
       [`${base}?action=TEMPLATE&dates=${d}&text=Review`, "keys out of order 2"],
-      [cal() + "&add=a@b.co", "add"],
+      [cal() + "&add=", "empty add"],
       [cal() + "&ctz=Asia/Kolkata", "ctz"],
       [cal() + "&authuser=1", "authuser"],
       [cal() + "&details=hi", "details"],
@@ -220,7 +220,7 @@ describe("E1 parseCmd rejects, and keeps a valid id", () => {
     ];
     for (const [u, why] of cases) {
       expect(checkCalUrl(u, NOW), why).toBe(false);
-      bad(msg({ op: "cal_open", url: u }));
+      bad(msg({ op: "cal_save", url: u }));
     }
     expect(checkCalUrl(5 as never, NOW)).toBe(false);
   });
@@ -247,9 +247,107 @@ describe("round trip with the Rust-built URLs", () => {
     for (const it of fx.items) {
       expect(new URL(it.cal).href, it.input).toBe(it.cal);
       expect(checkCalUrl(it.cal, fx.now_utc_ms), `check ${JSON.stringify(it.input)}`).toBe(true);
-      const r = parseCmd(msg({ op: "cal_open", url: it.cal }), fx.now_utc_ms) as any;
+      const r = parseCmd(msg({ op: "cal_save", url: it.cal }), fx.now_utc_ms) as any;
       expect(r.ok, `parse ${JSON.stringify(it.input)}`).toBe(true);
       expect(new URL(it.cal).searchParams.get("text")).toBe(it.input);
     }
+  });
+});
+
+// ---------------- 7a increment 5: cal_save with guests, docs_check, cal_open retired (plan E1, L1) ----------------
+const GUESTS = (n: number) => Array.from({ length: n }, (_, i) => `guest${i + 1}@example.com`);
+/** The Rust builder writes `add` form-urlencoded (`%40`, `%2C`); raw `@` and `,` are the same value (spike Y8). */
+const withAdd = (emails: string[], enc: "pct" | "raw" = "pct") => `${cal()}&add=${enc === "pct" ? encodeURIComponent(emails.join(",")) : emails.join(",")}`;
+
+describe("E1 (7a) cal_save add: 1 to 10 valid emails, comma-joined in one key, last", () => {
+  it("accepted: 1, 2 and 10 guests, percent-encoded as Rust writes them or raw; the url is passed on unchanged", () => {
+    for (const n of [1, 2, 10]) {
+      for (const enc of ["pct", "raw"] as const) {
+        const u = withAdd(GUESTS(n), enc);
+        expect(new URL(u).href, "canonical").toBe(u);
+        const r = parseCmd(msg({ op: "cal_save", url: u }), NOW) as any;
+        expect(r.ok, `${n} ${enc}`).toBe(true);
+        expect(r.cmd).toMatchObject({ id: 7, op: "cal_save", url: u });
+      }
+    }
+  });
+  it("without add it is still accepted (no guests)", () => {
+    expect((parseCmd(msg({ op: "cal_save", url: cal() }), NOW) as any).ok).toBe(true);
+  });
+  it("11 guests, an empty list, an empty entry, a space, a bad address or a control character: bad_cmd with the id", () => {
+    const base = cal();
+    const raw = (v: string) => `${base}&add=${v}`;
+    const cases: [string, string][] = [
+      [withAdd(GUESTS(11)), "11 guests"],
+      [`${base}&add=`, "empty add"],
+      [raw(encodeURIComponent("a@example.com,,b@example.com")), "empty entry"],
+      [raw(encodeURIComponent("a@example.com,")), "trailing comma"],
+      [raw(encodeURIComponent(",a@example.com")), "leading comma"],
+      [raw(encodeURIComponent("a@example.com, b@example.com")), "space after comma"],
+      [raw(encodeURIComponent("not-an-email")), "no @"],
+      [raw(encodeURIComponent("a@b")), "no dot in the domain"],
+      [raw(encodeURIComponent("a@@example.com")), "two @"],
+      [raw(encodeURIComponent("a b@example.com")), "space in the address"],
+      [raw(encodeURIComponent("a@example.com\n")), "newline"],
+      [raw(encodeURIComponent("a@exa_mple.com")), "underscore in the domain"],
+      [raw(encodeURIComponent(`${"a".repeat(65)}@example.com`)), "65-character local part"],
+      [raw(encodeURIComponent(`a@${"b".repeat(64)}.com`)), "64-character label"],
+    ];
+    for (const [u, why] of cases) bad(msg({ op: "cal_save", url: u }));
+    expect(cases.length).toBeGreaterThan(10);
+  });
+  it("add in the wrong place, twice, or an unknown key: bad_cmd", () => {
+    const d = dates(NOW + DAY);
+    const base = "https://calendar.google.com/calendar/render";
+    const a = encodeURIComponent("a@example.com");
+    for (const u of [
+      `${base}?action=TEMPLATE&text=Review&add=${a}&dates=${d}`,
+      `${base}?add=${a}&action=TEMPLATE&text=Review&dates=${d}`,
+      `${cal()}&add=${a}&add=${a}`,
+      `${cal()}&add=${a}&ctz=Asia/Kolkata`,
+      `${cal()}&add=${a}&details=hi`,
+      `${cal()}&guests=${a}`,
+    ]) bad(msg({ op: "cal_save", url: u }));
+  });
+});
+
+describe("E1 (7a) cal_save and docs_check shapes; cal_open is retired", () => {
+  it("cal_save keys are exactly t, v, id, op, url", () => {
+    bad(msg({ op: "cal_save", url: cal(), extra: 1 }));
+    bad(msg({ op: "cal_save" }));
+    bad(msg({ op: "cal_save", url: 5 }));
+    bad(msg({ op: "cal_save", url: cal(), add: "a@example.com" }), 7);
+  });
+  it("cal_open with a perfectly good Calendar URL is bad_cmd, and the id comes back", () => {
+    bad(msg({ op: "cal_open", url: cal() }));
+    bad(msg({ op: "cal_open", url: withAdd(GUESTS(1)) }));
+    bad(msg({ op: "cal_open" }));
+  });
+  it("docs_check: no arguments; accepted with the id", () => {
+    const r = parseCmd(msg({ op: "docs_check" }), NOW) as any;
+    expect(r.ok).toBe(true);
+    expect(r.cmd).toEqual({ id: 7, op: "docs_check" });
+  });
+  it("docs_check with any extra key (url, add, args) is bad_cmd", () => {
+    bad(msg({ op: "docs_check", url: "https://docs.google.com/document/d/abc/edit" }));
+    bad(msg({ op: "docs_check", extra: 1 }));
+    bad(msg({ op: "docs_check", add: "a@example.com" }));
+    bad(msg({ op: "docs_check", args: [] }));
+    bad({ t: "cmd", v: 2, id: 7, op: "docs_check" });
+  });
+});
+
+describe("E1 (7a) cal_save keeps the step-6 URL rules", () => {
+  it("a hostile title stays in `text`; guests do not weaken the checks", () => {
+    const t = "x&add=evil@example.com";
+    const u = withAdd(GUESTS(1)).replace("text=Review", `text=${encodeURIComponent(t)}`);
+    const r = parseCmd(msg({ op: "cal_save", url: u }), NOW) as any;
+    expect(r.ok).toBe(true);
+    expect(new URL(r.cmd.url).searchParams.get("text")).toBe(t);
+    expect(new URL(r.cmd.url).searchParams.get("add")).toBe("guest1@example.com");
+    bad(msg({ op: "cal_save", url: withAdd(GUESTS(1)).replace("action=TEMPLATE", "action=EDIT") }));
+    bad(msg({ op: "cal_save", url: withAdd(GUESTS(1)).replace("https:", "http:") }));
+    bad(msg({ op: "cal_save", url: withAdd(GUESTS(1)) + "#x" }));
+    bad(msg({ op: "cal_save", url: withAdd(GUESTS(1)).replace("calendar.google.com", "calendar.google.com.evil.com") }));
   });
 });

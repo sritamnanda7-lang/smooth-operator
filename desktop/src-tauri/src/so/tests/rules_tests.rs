@@ -48,7 +48,6 @@ fn p2_everything_else_passes_through() {
     for t in [
         "play blinding lights",
         "pause in five minutes",
-        "stop",
         "next tab",
         "skip ads",
         "",
@@ -65,6 +64,8 @@ fn p2_everything_else_passes_through() {
     }
     // Positive control: the table itself is live.
     assert_eq!(match_command("pause"), Some(Media(MediaKey::PlayPause)));
+    // Plan (h)/S4: "stop" is the Stop fast command, not a pass-through.
+    assert_eq!(match_command("stop"), Some(FastCommand::Stop));
 }
 
 #[test]
@@ -441,7 +442,6 @@ fn f8_a_pass_through_text_makes_no_call_of_any_kind() {
     let r = R::new(vec![app("Slack", false)]);
     for said in [
         "play blinding lights",
-        "stop",
         "hello world",
         "",
         "open",
@@ -451,6 +451,11 @@ fn f8_a_pass_through_text_makes_no_call_of_any_kind() {
         assert_eq!(r.route(said), Route::PassThrough, "{said:?}");
     }
     assert!(r.no_calls(), "presses {:?}, opens {:?}, catalog scans {}", r.media.presses(), r.launcher.opens(), r.catalog.lists());
+    // Plan (h)/S4: "stop" with no controls is handled ("Nothing to stop") and makes no media/launcher call.
+    let before = (r.media.presses().len(), r.launcher.opens().len(), r.catalog.lists());
+    let got = lines(r.route("stop"));
+    assert_eq!(got[0].text, "Nothing to stop");
+    assert_eq!((r.media.presses().len(), r.launcher.opens().len(), r.catalog.lists()), before);
     // Positive control: a real command on the same fakes does act.
     let _ = r.route("pause");
     assert_eq!(r.media.presses().len(), 1);

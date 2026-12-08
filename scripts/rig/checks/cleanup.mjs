@@ -9,9 +9,12 @@
 import { connect, pagesOn } from "./_cdp.mjs";
 import { TEST_ACCOUNT_RE, exactlyOneAccount, isAccountZeroUrl, isTestIdentityAmong } from "../lib/account.mjs";
 import { isDismissName } from "../lib/notice.mjs";
+import { chipIsOurs, validateDeleteParams } from "../lib/savedevent.mjs";
 
 const DOC_EDIT = /^\/document\/(?:u\/\d+\/)?d\/[\w-]+\/edit/;
-export const OPS = ["discard_event", "trash_doc", "verify_day_empty"];
+export const OPS = ["discard_event", "trash_doc", "verify_day_empty", "delete_saved_event"];
+// Titles the rig suites create (7a saves no-guest events with no approval): the delete op refuses any other title.
+export const TEST_TITLES = ["Review", "Sync", "Dentist"];
 
 /**
  * True only if exactly ONE Google account is signed in and it is the test account. (1) A probe of /u/1/ must
@@ -119,6 +122,48 @@ async function verifyDayEmpty(context, { y, m, d }) {
   }
 }
 
+/** Visible text pieces per chip (text nodes, trimmed); compared in Node, never returned or printed. */
+const chipParts = (chips) =>
+  chips.evaluateAll((els) =>
+    els.map((el) => {
+      const out = [];
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) out.push((n.textContent ?? "").trim());
+      return out.filter((t) => t !== "");
+    }),
+  );
+
+/**
+ * Step 7a: a no-guest Calendar task now SAVES the event, so the rig deletes it. params: {y, m, d, title, time, savedSeen}.
+ * The runner passes savedSeen:true only after it saw res=24 (Saved) in the app log for this row; without it the op
+ * refuses. Acts only on exactly one chip whose title part is exactly `title` AND that shows the start `time` ("15:00").
+ * Zero chips is INCONCLUSIVE (a saved event was expected). Selectors UNVERIFIED (S2).
+ */
+async function deleteSavedEvent(context, params) {
+  const bad = validateDeleteParams(params, TEST_TITLES);
+  if (bad) return { pass: false, inconclusive: bad === "not_seen_saved", code: bad };
+  const { y, m, d, title, time } = params;
+  const page = await context.newPage();
+  try {
+    await page.goto(`https://calendar.google.com/calendar/u/0/r/day/${y}/${m}/${d}`, { waitUntil: "load", timeout: 30000 });
+    await page.waitForTimeout(2500);
+    if (!/^\/calendar\/u\/0\/r\/day\//.test(new URL(page.url()).pathname)) return { pass: false, inconclusive: true, code: "url_changed" };
+    await dismissNotice(page);
+    const chips = page.locator("[data-eventchip]");
+    const oursNow = async () => (await chipParts(chips)).map((p, i) => (chipIsOurs(p, title, time) ? i : -1)).filter((i) => i >= 0);
+    const ours = await oursNow();
+    if (ours.length === 0) return { pass: false, inconclusive: true, code: "nothing_to_delete" }; // a saved event was expected
+    if (ours.length > 1) return { pass: false, inconclusive: true, code: "chips=" + ours.length }; // never guess which one is ours
+    await chips.nth(ours[0]).click({ timeout: 5000 });
+    await page.locator('button[aria-label="Delete event"], [role="button"][aria-label="Delete event"]').first().click({ timeout: 5000 });
+    await page.waitForTimeout(2000);
+    const left = (await oursNow()).length;
+    return { pass: left === 0, code: "event_deleted" };
+  } finally {
+    await page.close();
+  }
+}
+
 export async function runOp(op, params = {}) {
   if (!OPS.includes(op)) throw new Error("operation not allowlisted");
   const { context } = await connect();
@@ -126,13 +171,14 @@ export async function runOp(op, params = {}) {
   try {
     if (op === "discard_event") return await discardEvent(context);
     if (op === "trash_doc") return await trashDoc(context);
+    if (op === "delete_saved_event") return await deleteSavedEvent(context, params);
     return await verifyDayEmpty(context, params);
   } catch (e) {
     return { pass: false, inconclusive: true, code: /Timeout/.test(String(e.message)) ? "selector_not_found" : "error" };
   }
 }
 
-// CLI: node checks/cleanup.mjs <op> ['{"y":2026,"m":12,"d":7}']
+// CLI: node checks/cleanup.mjs <op> ['{"y":2026,"m":12,"d":7}']   (delete_saved_event also needs "title", "time" and "savedSeen":true)
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [op, raw] = process.argv.slice(2);
   let out;

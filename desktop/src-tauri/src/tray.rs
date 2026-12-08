@@ -672,6 +672,7 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
         settings_accelerator,
     )?;
     let quit_i = MenuItem::with_id(app, "quit", &strings.quit, true, quit_accelerator)?;
+    let clear_i = crate::so::safety::activity::clear_menu_item(app)?;
     let separator = || PredefinedMenuItem::separator(app);
 
     let menu = if inputs.busy {
@@ -684,6 +685,8 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
                 &cancel_i,
                 &separator()?,
                 &settings_i,
+                &separator()?,
+                &clear_i,
                 &separator()?,
                 &quit_i,
             ],
@@ -723,6 +726,8 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
                 &unload_model_i,
                 &separator()?,
                 &settings_i,
+                &separator()?,
+                &clear_i,
                 &separator()?,
                 &quit_i,
             ],

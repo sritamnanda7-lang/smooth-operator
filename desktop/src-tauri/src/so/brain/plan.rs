@@ -284,7 +284,7 @@ fn text_arg(args: &Map<String, Value>, key: &str, max: usize) -> Result<String, 
 
 /// Control (Cc) or invisible format/separator (Cf, Zl, Zp) characters: bidi overrides, zero-width, U+2028/2029.
 /// A fixed list of the Cf/Zl/Zp characters in common use (not the whole Unicode table).
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
@@ -372,6 +372,7 @@ fn email_ok(s: &str) -> bool {
     };
     let labels: Vec<&str> = domain.split('.').collect();
     (1..=64).contains(&local.chars().count())
+        && !local.contains([',', ';', '"', '<', '>'])
         && labels.len() >= 2
         && labels.iter().all(|l| (1..=63).contains(&l.len()) && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
 }
@@ -442,35 +443,7 @@ pub fn unknown_field_at(raw: &str) -> (u8, u8) {
 
 // ---------- risk and codes ----------
 
-/// Risk comes from the action kind (and guests) only; never from text the model wrote.
-pub fn risk_of(a: &Action) -> Risk {
-    match a {
-        Action::DocsNew { .. } => Risk::Approve,
-        Action::CalendarNewEvent { guests, .. } if !guests.is_empty() => Risk::Approve,
-        Action::OpenApp { .. }
-        | Action::SwitchApp { .. }
-        | Action::Media { .. }
-        | Action::OpenUrl { .. }
-        | Action::WebSearch { .. }
-        | Action::YoutubePlay { .. }
-        | Action::CalendarNewEvent { .. } => Risk::Safe,
-    }
-}
-
-/// One thing the executor does for a step (step 6). A step is a list of these.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpKind {
-    AppOpen,
-    AppSwitch,
-    MediaKey,
-    YoutubePlay,
-    DocsOpen,
-    DocsPaste,
-    CalendarOpen,
-    CalendarSave,
-    OpenUrl,
-    WebSearch,
-}
+pub use crate::so::safety::risk::{op_risk, risk_of, OpKind};
 
 /// The fixed op list per action.
 pub fn ops_of(a: &Action) -> &'static [OpKind] {
@@ -482,24 +455,8 @@ pub fn ops_of(a: &Action) -> &'static [OpKind] {
         Action::OpenUrl { .. } => &[OpenUrl],
         Action::WebSearch { .. } => &[WebSearch],
         Action::YoutubePlay { .. } => &[YoutubePlay],
-        Action::DocsNew { .. } => &[DocsOpen, DocsPaste],
-        Action::CalendarNewEvent { .. } => &[CalendarOpen, CalendarSave],
-    }
-}
-
-/// Risk of one op: DocsPaste Approve, CalendarSave = `risk_of(a)`, all others Safe.
-pub fn op_risk(op: OpKind, a: &Action) -> Risk {
-    match op {
-        OpKind::DocsPaste => Risk::Approve,
-        OpKind::CalendarSave => risk_of(a),
-        OpKind::AppOpen
-        | OpKind::AppSwitch
-        | OpKind::MediaKey
-        | OpKind::YoutubePlay
-        | OpKind::DocsOpen
-        | OpKind::CalendarOpen
-        | OpKind::OpenUrl
-        | OpKind::WebSearch => Risk::Safe,
+        Action::DocsNew { .. } => &[DocsDraft, DocsOpen, DocsPaste],
+        Action::CalendarNewEvent { .. } => &[CalendarSave],
     }
 }
 

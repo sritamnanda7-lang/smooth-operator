@@ -3,8 +3,9 @@
 //! Every outcome is logged as integers only (`metrics.rs`); panel texts are fixed (no provider text).
 
 use super::config::valid_model;
-use super::http::{with_retry, RETRY};
-use super::keys::{ApiKey, KeyStore};
+use super::draft::{draft_format, writer_request, DraftError, DRAFT_TOTAL};
+use super::http::{with_retry, with_retry_until, RETRY};
+use super::keys::{ApiKey, KeyError, KeyStore};
 use super::metrics;
 use super::plan::{self, action_code, BrainOutput, Reject, Step};
 use super::prompt::{self, MAX_TRANSCRIPT_CHARS};
@@ -41,6 +42,8 @@ const BAD_REPLY_TEXT: &str = "The AI's reply wasn't usable: try again";
 const HOUR_LIMIT_TEXT: &str = "AI limit for this hour reached";
 const IN_FLIGHT_TEXT: &str = "Still thinking about the last one";
 const KEYCHAIN_TEXT: &str = "Can't read the AI key from Keychain";
+/// FQ14: the Keychain "Allow access" dialog is probably still open.
+const KEYCHAIN_WAIT_TEXT: &str = "Allow Keychain access in the dialog, then try again";
 const FAILED_TEXT: &str = "AI request failed: model or settings problem";
 
 /// Calls in flight and the start times of calls in the last hour (the spend guard).
@@ -66,6 +69,21 @@ impl Drop for Slot<'_> {
     fn drop(&mut self) {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         s.in_flight = s.in_flight.saturating_sub(1);
+    }
+}
+
+/// Why `admit` said no.
+enum Refusal {
+    InFlight,
+    Hour,
+}
+
+impl Refusal {
+    fn outcome(&self) -> Outcome {
+        Outcome::warn(11, match self {
+            Refusal::InFlight => IN_FLIGHT_TEXT,
+            Refusal::Hour => HOUR_LIMIT_TEXT,
+        })
     }
 }
 
@@ -112,17 +130,17 @@ impl Brain {
     }
 
     /// Checks both limits and, if there is room, takes a slot and records the start time.
-    fn admit(&self) -> Result<Slot<'_>, Outcome> {
+    fn admit(&self) -> Result<Slot<'_>, Refusal> {
         let now = self.clock.now();
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         while s.starts.front().is_some_and(|t| now.saturating_duration_since(*t) >= HOUR) {
             s.starts.pop_front();
         }
         if s.in_flight >= self.limits.max_in_flight {
-            return Err(Outcome::warn(11, IN_FLIGHT_TEXT));
+            return Err(Refusal::InFlight);
         }
         if s.starts.len() >= self.limits.max_per_hour as usize {
-            return Err(Outcome::warn(11, HOUR_LIMIT_TEXT));
+            return Err(Refusal::Hour);
         }
         s.in_flight += 1;
         s.starts.push_back(now);
@@ -139,6 +157,7 @@ impl Brain {
         let secret: ApiKey = match self.keys.get(p) {
             Ok(Some(k)) => k,
             Ok(None) => return (Outcome::warn(3, NO_KEY_TEXT), pcode),
+            Err(KeyError::Waiting) => return (Outcome::warn(16, KEYCHAIN_WAIT_TEXT), pcode),
             Err(_) => return (Outcome::warn(13, KEYCHAIN_TEXT), pcode),
         };
         let Some(provider) = self.providers.iter().find(|x| x.id() == p) else {
@@ -152,6 +171,45 @@ impl Brain {
             Err(e) => return (self.error_outcome(p, &e), pcode),
         };
         (self.reply_outcome(&raw), pcode)
+    }
+
+    /// One plain-text call for the Docs writer (7a). It takes the same in-flight slot and hourly count as a plan
+    /// call, reads the key from the same store, and may retry a 5xx or 429 only while the 35 s total allows.
+    /// Nothing is logged here: draft text and topic never reach a log.
+    pub(super) fn draft_text(&self, topic: &str, words: u16) -> Result<String, DraftError> {
+        let _slot = self.admit().map_err(|r| match r {
+            Refusal::InFlight => DraftError::Busy,
+            Refusal::Hour => DraftError::Limit,
+        })?;
+        let deadline = self.clock.now() + DRAFT_TOTAL;
+        let choice = (self.choice)();
+        let p = choice.provider;
+        let default_model = PROVIDERS.iter().find(|i| i.id == p).map_or("", |i| i.default_model);
+        let model = if valid_model(&choice.model) { choice.model.as_str() } else { default_model };
+        let secret: ApiKey = match self.keys.get(p) {
+            Ok(Some(k)) => k,
+            Ok(None) => return Err(DraftError::NoKey),
+            Err(_) => return Err(DraftError::Keychain),
+        };
+        let provider = self.providers.iter().find(|x| x.id() == p).ok_or(DraftError::Failed)?;
+        let req = writer_request(topic, words, draft_format(words));
+        let now = || self.clock.now();
+        let asked = with_retry_until(&RETRY, &*self.sleep, &now, deadline, || provider.ask(&req, model, &secret));
+        drop(secret);
+        asked.map_err(|e| match e {
+            ProviderError::KeyInvalid => DraftError::KeyInvalid,
+            ProviderError::Offline => DraftError::Offline,
+            ProviderError::Timeout => DraftError::Timeout,
+            ProviderError::BadReply | ProviderError::TooLarge => DraftError::BadReply,
+            // Everything else is "the AI request failed": a model or settings problem the user cannot fix from
+            // the panel, so it has one fixed text (the same line the plan call shows for these).
+            ProviderError::Server(_)
+            | ProviderError::RateLimited { .. }
+            | ProviderError::SpendLimit
+            | ProviderError::Forbidden
+            | ProviderError::NotFound
+            | ProviderError::BadRequest(_) => DraftError::Failed,
+        })
     }
 
     fn error_outcome(&self, p: ProviderId, e: &ProviderError) -> Outcome {
@@ -221,7 +279,8 @@ impl SlowRouter for Brain {
         }
         let slot = match self.admit() {
             Ok(slot) => slot,
-            Err(o) => {
+            Err(refusal) => {
+                let o = refusal.outcome();
                 metrics::brain(o.code, 0, ms(&self.clock), 0, 0, 0, &[]);
                 return (Reply { lines: o.lines, hold_secs: o.hold }, Vec::new());
             }

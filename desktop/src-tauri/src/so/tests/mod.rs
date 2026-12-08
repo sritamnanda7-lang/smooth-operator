@@ -52,3 +52,24 @@ mod link_cmd_tests;
 mod exec_real_link_tests;
 mod rig_browser_tests;
 mod rig_release_tests;
+// Step 7a (risk, approval, block, stop, activity log, Docs paste, Calendar Save).
+mod brain_timed_keys_tests;
+mod brain_writer_tests;
+mod exec_approval_tests;
+mod hotkey_chord_tests;
+mod safety_activity_tests;
+mod safety_approval_tests;
+mod safety_controls_tests;
+mod safety_review_tests;
+mod exec_inc3_tests;
+mod safety_risk_tests;
+mod brain_draft_tests;
+mod exec_draft_tests;
+#[cfg(target_os = "macos")]
+mod exec_paste_tests;
+mod safety_review_eval_tests;
+// Step 7a increment 6 (wiring).
+mod wire_pieces_tests;
+mod wire_seam_tests;
+mod wire_inc6b_tests;
+mod wire_r4_tests;

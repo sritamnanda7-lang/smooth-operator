@@ -2,10 +2,10 @@
 //! Claude provider. Fixed https base; the key goes in an `Authorization: Bearer` header, never the URL.
 
 use super::config::valid_model;
-use super::http::{client, into_body, send};
+use super::http::{client, into_body, send, TOTAL_TIMEOUT};
 use super::keys::ApiKey;
 use super::plan::schema_for;
-use super::provider::{BrainRequest, Provider, ProviderError, ProviderId, CLAUDE_API_VERSION};
+use super::provider::{BrainRequest, Provider, ProviderError, ProviderId, ReplyFormat, CLAUDE_API_VERSION};
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{json, Value};
 
@@ -70,21 +70,31 @@ impl Provider for ClaudeProvider {
         }
         // Haiku has no between-tools mode; Sonnet gets the minimal one.
         let thinking = if model.contains("sonnet") { "between_tools" } else { "disabled" };
-        let body = json!({
+        let mut body = json!({
             "model": model,
             "max_tokens": CLAUDE_MAX_TOKENS,
             "system": req.system,
             "messages": [{"role": "user", "content": req.user}],
             "thinking": {"type": thinking},
-            "output_config": {"format": {"type": "json_schema", "schema": schema_for(ProviderId::Claude)}},
         });
-        let http = client(self.strict)?;
+        // A plan reply is schema-bound JSON; a draft is plain text with its own token cap and total time.
+        let total = match req.format {
+            ReplyFormat::Plan => {
+                body["output_config"] = json!({"format": {"type": "json_schema", "schema": schema_for(ProviderId::Claude)}});
+                TOTAL_TIMEOUT
+            }
+            ReplyFormat::Text { max_tokens, total } => {
+                body["max_tokens"] = json!(max_tokens);
+                total
+            }
+        };
+        let http = client(self.strict, total)?;
         let call = http.post(format!("{}/v1/messages", self.base)).headers(Self::headers(secret)?).json(&body);
         extract(&into_body(ProviderId::Claude, send(call)?)?)
     }
 
     fn check_key(&self, secret: &ApiKey) -> Result<(), ProviderError> {
-        let http = client(self.strict)?;
+        let http = client(self.strict, TOTAL_TIMEOUT)?;
         let call = http.get(format!("{}/v1/models", self.base)).headers(Self::headers(secret)?);
         into_body(ProviderId::Claude, send(call)?).map(|_| ())
     }

@@ -13,16 +13,22 @@
 //! - `Dirty`: during a press, any other key or modifier went down (except Enter/Esc/KeypadEnter, which
 //!   never count). Also sent when a key goes down between a tap and its 2nd press (breaks the double-tap).
 //!   Never sent when nothing is pending (e.g. Right Cmd+C after the 2nd release).
+//! - `Chord(k)` (7a): Return/KeypadEnter (`Enter`) or Escape (`Esc`) went down while the target is held; one
+//!   per press (repeats and a 2nd key are ignored). A chord press is never a hold or a tap.
+//! - `PlainEsc` (7a): a new Escape press (no modifier held, not an auto-repeat while held) (the engine pairs two within `ESC_GAP`).
 //! - `DoubleTap`: 2nd clean press started <= 400 ms after the first tap was released (tap = < 300 ms, clean).
 //! - A press that starts with another modifier already held, or with the Left variant, gives nothing.
 //! - `TapExpired`: a clean tap was not followed by a 2nd press within 400 ms (once, from `tick`).
 //! - `needs_tick()` is true only while a press is pending the 300 ms hold timer or a tap's window is open.
 
+use crate::so::safety::approval::ChordKey;
 use handy_keys::{Key, KeyEvent, Modifiers};
 use std::time::{Duration, Instant};
 
 pub const HOLD_AFTER: Duration = Duration::from_millis(300);
 pub const DOUBLE_TAP_GAP: Duration = Duration::from_millis(400);
+/// Two plain Esc presses at most this far apart mean "stop" (7a).
+pub const ESC_GAP: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetOut {
@@ -33,6 +39,10 @@ pub enum DetOut {
     DoubleTap,
     /// A lone tap's 400 ms double-tap window ran out (sent once, from `tick`).
     TapExpired,
+    /// 7a: Enter or Esc went down while the hotkey is held (one per press).
+    Chord(ChordKey),
+    /// 7a: Esc went down with the hotkey up (two within `ESC_GAP` = stop).
+    PlainEsc,
 }
 
 /// Where the target key is, as far as we know. (A Rust `enum` is a type that is exactly one of a
@@ -51,6 +61,8 @@ enum Phase {
         dirty: bool,
         /// This is the 2nd press of a double-tap (no hold timer needed).
         second: bool,
+        /// A chord (Enter / Esc) was sent for this press: no hold, no tap, no 2nd chord.
+        chord: bool,
     },
 }
 
@@ -59,14 +71,24 @@ pub struct Detector {
     phase: Phase,
     /// Release time of a clean short tap that may become the 1st half of a double-tap.
     last_tap: Option<Instant>,
+    /// Time of the latest Esc key-down while Esc is believed held (set on down, cleared on up). A repeat
+    /// down while held is not a new press; one older than `ESC_GAP` counts as released (a lost key-up).
+    esc_down: Option<Instant>,
 }
 
-/// Enter / Esc are the approve / skip keys of later steps: they never count as "another key".
+/// Enter / Esc are the approve / skip keys: they never count as "another key". (`matches!` is a
+/// shorthand `match` that answers yes/no.)
 fn is_approve_or_cancel(key: Option<Key>) -> bool {
-    matches!(
-        key,
-        Some(Key::Return) | Some(Key::KeypadEnter) | Some(Key::Escape)
-    )
+    chord_of(key).is_some()
+}
+
+/// Return and KeypadEnter (Fn+Return arrives as KeypadEnter) are `Enter`; Escape is `Esc`.
+fn chord_of(key: Option<Key>) -> Option<ChordKey> {
+    match key {
+        Some(Key::Return) | Some(Key::KeypadEnter) => Some(ChordKey::Enter),
+        Some(Key::Escape) => Some(ChordKey::Esc),
+        _ => None,
+    }
 }
 
 impl Detector {
@@ -75,6 +97,7 @@ impl Detector {
             target,
             phase: Phase::Up,
             last_tap: None,
+            esc_down: None,
         }
     }
 
@@ -112,6 +135,16 @@ impl Detector {
         // A hold that nobody ticked yet (the release arrived first) still counts as a hold.
         out.extend(self.tick(now));
         let down_now = ev.modifiers.contains(self.target);
+        // Esc press tracking: a down while Esc is held (auto-repeat) is not a new press.
+        let mut esc_repeat = false;
+        if ev.key == Some(Key::Escape) {
+            if ev.is_key_down {
+                esc_repeat = self.esc_down.is_some_and(|t| now.saturating_duration_since(t) <= ESC_GAP);
+                self.esc_down = Some(now);
+            } else {
+                self.esc_down = None;
+            }
+        }
 
         match self.phase {
             Phase::Down {
@@ -119,20 +152,34 @@ impl Detector {
                 hold_sent,
                 dirty,
                 second,
+                chord,
             } => {
                 if !down_now {
                     // Released (also when the key-up event itself was lost).
                     out.push(DetOut::Release { clean: !dirty });
-                    let tap =
-                        !dirty && !hold_sent && !second && now.duration_since(start) < HOLD_AFTER;
+                    let tap = !dirty
+                        && !hold_sent
+                        && !second
+                        && !chord
+                        && now.duration_since(start) < HOLD_AFTER;
                     self.last_tap = if tap { Some(now) } else { None };
                     self.phase = Phase::Up;
+                } else if let Some(k) = chord_of(ev.key).filter(|_| ev.is_key_down && !chord) {
+                    self.phase = Phase::Down {
+                        start,
+                        hold_sent,
+                        dirty,
+                        second,
+                        chord: true,
+                    };
+                    out.push(DetOut::Chord(k));
                 } else if !dirty && self.is_other_down(ev) {
                     self.phase = Phase::Down {
                         start,
                         hold_sent,
                         dirty: true,
                         second,
+                        chord,
                     };
                     out.push(DetOut::Dirty);
                 }
@@ -157,6 +204,7 @@ impl Detector {
                             hold_sent: false,
                             dirty: false,
                             second,
+                            chord: false,
                         };
                         out.push(DetOut::Down);
                         if second {
@@ -170,6 +218,11 @@ impl Detector {
                     // Target shows as down but we never saw it go down.
                     self.forget_pending_tap(&mut out);
                     self.phase = Phase::Ignored;
+                } else if ev.is_key_down && ev.key == Some(Key::Escape) && ev.modifiers.is_empty() {
+                    // Plain Esc (no modifier at all): a new press (not a repeat) is paired by the engine into a stop.
+                    if !esc_repeat {
+                        out.push(DetOut::PlainEsc);
+                    }
                 } else if self.is_other_down(ev) && self.last_tap.is_some() {
                     // Something else was pressed between the two taps: no double-tap.
                     self.last_tap = None;
@@ -203,6 +256,7 @@ impl Detector {
             hold_sent: false,
             dirty: false,
             second: false,
+            chord: false,
         } = self.phase
         {
             if now.duration_since(start) >= HOLD_AFTER {
@@ -211,6 +265,7 @@ impl Detector {
                     hold_sent: true,
                     dirty: false,
                     second: false,
+                    chord: false,
                 };
                 return vec![DetOut::Hold];
             }
@@ -226,6 +281,7 @@ impl Detector {
                 hold_sent: false,
                 dirty: false,
                 second: false,
+                chord: false,
                 ..
             }
         ) || (matches!(self.phase, Phase::Up) && self.last_tap.is_some())

@@ -80,6 +80,7 @@ fn a_read_already_in_flight_reads_as_not_found_never_keychain_error() {
 fn real_exec(browser: Arc<dyn Browser>, clock: Arc<dyn crate::so::hotkey::watcher::Clock>) -> (Arc<Executor>, Arc<FakeChrome>) {
     let log = Arc::new(Log::default());
     let chrome = FakeChrome::new(log);
+    let x = Extras::new(clock.clone(), Arc::new(|| false));
     let exec = Executor::new(
         Effects {
             browser,
@@ -90,6 +91,11 @@ fn real_exec(browser: Arc<dyn Browser>, clock: Arc<dyn crate::so::hotkey::watche
             wall: FakeWall::india(),
             clock,
             sleep: Arc::new(std::thread::sleep),
+            writer: x.writer.clone(),
+            paster: x.paster.clone(),
+            front: x.front.clone(),
+            log: x.act.clone(),
+            desk: x.desk.clone(),
         },
         cfg(),
     );

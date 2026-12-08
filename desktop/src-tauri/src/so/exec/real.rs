@@ -2,21 +2,28 @@
 //! macOS effects for the executor: the real link, Chrome via `OpenLauncher`, the local zone, and the
 //! one place the `Executor` is built (called from `stt::setup`).
 
-use super::executor::{Browser, ChromeFront, Effects, Executor, FrontError};
+use super::executor::{Browser, ChromeFront, FrontError};
 use super::ops::WallClock;
+use super::paste::{FrontApp, KeyPoster, MacPaster};
 use super::test_browser::{self, BrowserId};
 use super::{register, EXEC};
-use crate::so::hotkey::SystemClock;
+use crate::input::EnigoState;
+use crate::so::brain::draft::Writer;
+use crate::so::hotkey::{swallow_set, SystemClock};
 use crate::so::link::commands::LinkState;
 use crate::so::link::protocol::Command;
 use crate::so::link::server::{CmdReply, Link, LinkError};
 use crate::so::rules::apps::{AppCatalog, AppEntry};
 use crate::so::rules::hands::AppLauncher;
 use crate::so::rules::real::{EnigoMediaKeys, OpenLauncher, SystemCatalog};
+use crate::so::safety::activity::{file_activity, Activity};
+use crate::so::safety::approval::APPROVAL;
+use crate::so::safety::wire::{wire, Parts, Shared, Wired};
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeZone, Utc};
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
+use objc2_app_kit::NSWorkspace;
 use tauri::{AppHandle, Manager};
 
 /// The real link: both calls go straight to `Link` (`request` blocks, so the executor runs on a plain thread).
@@ -97,22 +104,109 @@ impl WallClock for LocalWall {
     }
 }
 
-/// Builds the one executor with the real effects and registers it so quitting can stop its task.
-/// `None` if the link was not set up (the app then keeps step 4's behaviour).
-pub fn build(app: &AppHandle, browser: BrowserId) -> Option<Arc<Executor>> {
+/// Cmd+V through Handy's `input::send_paste_ctrl_v` and the shared `EnigoState`. Enigo (the keyboard-event
+/// library) must run on the app's main thread on macOS, so the keys are sent there and we wait for the result
+/// (the same pattern as `EnigoMediaKeys`). A request that timed out before it started is cancelled; one that
+/// already started is waited for, so Cmd+V never fires after the panel said the paste failed.
+pub struct EnigoPaste {
+    app: AppHandle,
+}
+
+/// Handy's own modifier hold for the paste chord.
+const PASTE_HOLD_MS: u64 = 100;
+const PASTE_KEYS_WAIT: Duration = Duration::from_secs(2);
+const KEYS_PENDING: u8 = 0;
+const KEYS_STARTED: u8 = 1;
+const KEYS_CANCELLED: u8 = 2;
+
+impl KeyPoster for EnigoPaste {
+    fn cmd_v(&self) -> Result<(), ()> {
+        if self.app.try_state::<EnigoState>().is_none() {
+            crate::commands::initialize_enigo(self.app.clone()).map_err(|_| ())?;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        let app = self.app.clone();
+        // One shared state, moved only by compare_exchange: Pending -> Started (the main thread, before it
+        // touches the keys) or Pending -> Cancelled (us, on timeout). Exactly one of them wins.
+        let state = Arc::new(AtomicU8::new(KEYS_PENDING));
+        let theirs = state.clone();
+        self.app
+            .run_on_main_thread(move || {
+                let result = (|| {
+                    if theirs.compare_exchange(KEYS_PENDING, KEYS_STARTED, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                        return Err(());
+                    }
+                    let enigo_state = app.try_state::<EnigoState>().ok_or(())?;
+                    let mut enigo = enigo_state.0.lock().map_err(|_| ())?;
+                    crate::input::send_paste_ctrl_v(&mut enigo, PASTE_HOLD_MS).map_err(|_| ())
+                })();
+                let _ = tx.send(result);
+            })
+            .map_err(|_| ())?;
+        // The chord holds the modifier for PASTE_HOLD_MS on the main thread: allow for that.
+        match rx.recv_timeout(PASTE_KEYS_WAIT) {
+            Ok(result) => result,
+            Err(_) => {
+                if state.compare_exchange(KEYS_PENDING, KEYS_CANCELLED, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    Err(()) // the keys never started and now never will
+                } else {
+                    // The chord already started: its result is the truth (a V may have reached Chrome).
+                    rx.recv().unwrap_or(Err(()))
+                }
+            }
+        }
+    }
+}
+
+/// True when the frontmost app (asked of `NSWorkspace`) is the browser: its bundle ID is one of `accept`. A
+/// blocked browser has an empty ID and never matches.
+pub struct ChromeFrontApp {
+    accept: Vec<String>,
+}
+
+impl ChromeFrontApp {
+    pub fn new(browser: &BrowserId) -> Self {
+        let mut accept = vec![browser.bundle_id.clone()];
+        // A test browser runs as Chrome for Testing (see `ChromeOpener`).
+        if browser.path.is_some() {
+            accept.push(CFT_BUNDLE_ID.to_string());
+        }
+        accept.retain(|id| !id.is_empty());
+        ChromeFrontApp { accept }
+    }
+}
+
+impl FrontApp for ChromeFrontApp {
+    fn is_chrome(&self) -> bool {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .and_then(|a| a.bundleIdentifier())
+            .is_some_and(|b| self.accept.iter().any(|id| *id == b.to_string()))
+    }
+}
+
+/// Builds the one executor and its desk with the real effects, the real swallow set and one activity log under
+/// the app data folder, and registers the executor so quitting can stop its task. `None` if the link was not set
+/// up (the app then keeps step 4's behaviour).
+pub fn build(app: &AppHandle, browser: BrowserId, writer: Arc<dyn Writer>) -> Option<Wired> {
     let link = app.try_state::<Arc<Link>>()?.inner().clone();
-    let apps = catalog(&browser);
-    let fx = Effects {
+    let app_data = crate::portable::app_data_dir(app).ok()?;
+    let wall = Arc::new(LocalWall);
+    let log: Arc<dyn Activity> = file_activity(&app_data, wall.clone());
+    let parts = Parts {
         browser: Arc::new(LinkBrowser(link)),
-        chrome: Arc::new(ChromeOpener { browser }),
+        chrome: Arc::new(ChromeOpener { browser: browser.clone() }),
         media: Arc::new(EnigoMediaKeys::new(app.clone())),
-        apps,
+        apps: catalog(&browser),
         launcher: Arc::new(OpenLauncher),
-        wall: Arc::new(LocalWall),
+        wall,
         clock: Arc::new(SystemClock),
         sleep: Arc::new(std::thread::sleep),
+        writer,
+        paster: Arc::new(MacPaster { board: None, keys: Arc::new(EnigoPaste { app: app.clone() }), sleep: Arc::new(std::thread::sleep) }),
+        front: Arc::new(ChromeFrontApp::new(&browser)),
     };
-    let ex = Executor::new(fx, EXEC);
-    register(ex.clone());
-    Some(ex)
+    let (desk, exec) = wire(parts, Shared { swallow: swallow_set(), log: log.clone() }, APPROVAL, EXEC);
+    register(exec.clone());
+    Some(Wired { exec, desk, log })
 }

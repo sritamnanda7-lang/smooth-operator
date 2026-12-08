@@ -6,6 +6,7 @@
 //! "fake play", "fake docs", "fake calendar", "fake chain", "fake url". Anything else gives a valid two-step plan.
 
 use super::brain::{Brain, BrainChoice, Limits};
+use super::draft::{DraftError, Writer};
 use super::keys::{ApiKey, KeyStore, MemoryKeyStore};
 use super::provider::{BrainRequest, Provider, ProviderError, ProviderId};
 use super::plan::Step;
@@ -138,4 +139,29 @@ pub fn front() -> Arc<dyn SlowRouter> {
         Limits { max_in_flight: 2, max_per_hour: 120 },
     );
     Arc::new(FakeFront { brain, keys })
+}
+
+/// The Docs writer for `SO_BRAIN_FAKE=1`: a fixed draft, no provider, no key, no network. It holds a line
+/// with an HTML tag (the panel must show it as plain text) and a character outside the BMP (an emoji, two
+/// UTF-16 units in the webview), so a manual "fake docs" run also checks the review's text handling.
+pub struct FakeWriter;
+
+impl FakeWriter {
+    pub fn new() -> Self {
+        FakeWriter
+    }
+}
+
+impl Default for FakeWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+const FAKE_DRAFT: &str = "Fake draft for a manual run.\n<img src=x onerror=alert(1)>\nThe second paragraph has an emoji \u{1F600} in it.\nThe end.";
+
+impl Writer for FakeWriter {
+    fn draft(&self, _topic: &str, _words: u16) -> Result<String, DraftError> {
+        Ok(FAKE_DRAFT.to_string())
+    }
 }

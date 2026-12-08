@@ -61,19 +61,32 @@ fn cmd_and_cancel_json_have_exactly_the_planned_keys() {
     assert_eq!(j(&cmd_json(7, &yt())), serde_json::json!({"t":"cmd","v":1,"id":7,"op":"yt_play","url":YT_URL}));
     assert_eq!(j(&cmd_json(8, &Command::DocsOpen)), serde_json::json!({"t":"cmd","v":1,"id":8,"op":"docs_open"}));
     let cal = "https://calendar.google.com/calendar/render?action=TEMPLATE&text=Review&dates=20261116T093000Z/20261116T103000Z";
-    assert_eq!(j(&cmd_json(9, &Command::CalOpen { url: cal.into() })), serde_json::json!({"t":"cmd","v":1,"id":9,"op":"cal_open","url":cal}));
+    assert_eq!(j(&cmd_json(9, &Command::CalSave { url: cal.into() })), serde_json::json!({"t":"cmd","v":1,"id":9,"op":"cal_save","url":cal}));
     assert_eq!(j(&cancel_json(7)), serde_json::json!({"t":"cancel","v":1,"id":7}));
     assert_eq!((MAX_CMD_ID, MAX_RESULT_MS), (2_147_483_647, 120_000));
 }
 
-const CODES: [(&str, ResultCode); 14] = [
+// Plan L1 (review B1): cal_save and docs_check are real commands, never a panic.
+#[test]
+fn l1_cal_save_and_docs_check_json_are_exactly_the_planned_shapes() {
+    let url = "https://calendar.google.com/calendar/render?action=TEMPLATE&text=Review&dates=20261116T093000Z/20261116T103000Z";
+    assert_eq!(j(&cmd_json(11, &Command::CalSave { url: url.into() })), serde_json::json!({"t":"cmd","v":1,"id":11,"op":"cal_save","url":url}));
+    assert_eq!(j(&cmd_json(12, &Command::DocsCheck)), serde_json::json!({"t":"cmd","v":1,"id":12,"op":"docs_check"}));
+    // an odd URL is escaped by the serializer, never spliced
+    let odd = "https://calendar.google.com/x?a=\"b\\c";
+    assert_eq!(j(&cmd_json(13, &Command::CalSave { url: odd.into() }))["url"], odd);
+}
+
+// 7a (plan L2): 16 codes, + saved and not_front.
+const CODES: [(&str, ResultCode); 16] = [
     ("playing", ResultCode::Playing), ("ad", ResultCode::Ad), ("paused", ResultCode::Paused), ("no_video", ResultCode::NoVideo), ("editor_open", ResultCode::EditorOpen),
     ("needs_login", ResultCode::NeedsLogin), ("consent", ResultCode::Consent), ("no_access", ResultCode::NoAccess), ("timeout", ResultCode::Timeout),
     ("bad_cmd", ResultCode::BadCmd), ("busy", ResultCode::Busy), ("unsafe", ResultCode::Unsafe), ("cancelled", ResultCode::Cancelled), ("error", ResultCode::Error),
+    ("saved", ResultCode::Saved), ("not_front", ResultCode::NotFront),
 ];
 
 #[test]
-fn parse_ext_accepts_a_result_with_each_of_the_14_codes() {
+fn parse_ext_accepts_a_result_with_each_of_the_16_codes() {
     for (name, code) in CODES {
         let msg = parse_ext(&res_text(5, name, 1234), 4096).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"));
         assert!(matches!(msg.get(), ExtMsg::Result { id: 5, r, ms: 1234 } if *r == code), "{name}");
@@ -82,6 +95,37 @@ fn parse_ext_accepts_a_result_with_each_of_the_14_codes() {
         assert!(parse_ext(&res_text(1, "playing", ms), 4096).is_ok(), "ms {ms}");
     }
     assert!(parse_ext(&res_text(2_147_483_647, "playing", 1), 4096).is_ok());
+}
+
+// Plan L2: the two new codes parse exactly as spelled; near misses are a bad field like any unknown code.
+#[test]
+fn l2_saved_and_not_front_parse_only_as_spelled() {
+    for (name, code) in [("saved", ResultCode::Saved), ("not_front", ResultCode::NotFront)] {
+        let msg = parse_ext(&res_text(8, name, 77), 4096).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"));
+        assert!(matches!(msg.get(), ExtMsg::Result { id: 8, r, ms: 77 } if *r == code), "{name}");
+    }
+    for near in ["Saved", "SAVED", "saved ", " saved", "save", "saved\n", "not-front", "notfront", "Not_Front", "not_front ", "cal_saved", "not_front2", "", "ok"] {
+        assert!(parse_ext(&res_text(8, near, 1), 4096).is_err(), "{near:?} must be refused");
+    }
+}
+
+// Plan L1/L2 on the real loopback server: `cal_save` and `docs_check` go out as planned and the new codes come back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn l2_cal_save_and_docs_check_round_trip_with_saved_and_not_front() {
+    let rig = start(Some(TOK)).await;
+    let mut ws = connect(&rig, 1).await;
+    let cal = "https://calendar.google.com/calendar/render?action=TEMPLATE&text=Review&dates=20261116T093000Z/20261116T103000Z&add=a%40example.com";
+    let h = spawn_plain(&rig.link, Command::CalSave { url: cal.into() }, Duration::from_secs(5));
+    let (id, m) = recv_cmd(&mut ws).await;
+    assert_eq!(m, serde_json::json!({"t":"cmd","v":1,"id":id,"op":"cal_save","url":cal}));
+    send(&mut ws, &res_text(id, "saved", 812)).await;
+    assert_eq!(join(h).await, Ok(CmdReply { r: ResultCode::Saved, ms: 812 }));
+    let h = spawn_plain(&rig.link, Command::DocsCheck, Duration::from_secs(5));
+    let (id2, m) = recv_cmd(&mut ws).await;
+    assert_eq!(m, serde_json::json!({"t":"cmd","v":1,"id":id2,"op":"docs_check"}));
+    assert!(id2 > id);
+    send(&mut ws, &res_text(id2, "not_front", 3)).await;
+    assert_eq!(join(h).await, Ok(CmdReply { r: ResultCode::NotFront, ms: 3 }));
 }
 
 #[test]
@@ -135,7 +179,7 @@ async fn n2_the_cmd_has_the_exact_keys_and_the_reply_comes_back() {
     assert!((1..=MAX_CMD_ID as u64).contains(&id));
     send(&mut ws, &res_text(id, "playing", 1234)).await;
     assert_eq!(join(h).await, Ok(CmdReply { r: ResultCode::Playing, ms: 1234 }));
-    // docs_open and cal_open shapes, and the id increases
+    // docs_open and cal_save shapes, and the id increases
     let h = spawn_plain(&rig.link, Command::DocsOpen, Duration::from_secs(5));
     let (id2, m) = recv_cmd(&mut ws).await;
     assert_eq!(m, serde_json::json!({"t":"cmd","v":1,"id":id2,"op":"docs_open"}));
@@ -143,9 +187,9 @@ async fn n2_the_cmd_has_the_exact_keys_and_the_reply_comes_back() {
     send(&mut ws, &res_text(id2, "editor_open", 5)).await;
     assert_eq!(join(h).await, Ok(CmdReply { r: ResultCode::EditorOpen, ms: 5 }));
     let cal = "https://calendar.google.com/calendar/render?action=TEMPLATE&text=Review&dates=20261116T093000Z/20261116T103000Z";
-    let h = spawn_plain(&rig.link, Command::CalOpen { url: cal.into() }, Duration::from_secs(5));
+    let h = spawn_plain(&rig.link, Command::CalSave { url: cal.into() }, Duration::from_secs(5));
     let (id3, m) = recv_cmd(&mut ws).await;
-    assert_eq!(m, serde_json::json!({"t":"cmd","v":1,"id":id3,"op":"cal_open","url":cal}));
+    assert_eq!(m, serde_json::json!({"t":"cmd","v":1,"id":id3,"op":"cal_save","url":cal}));
     assert!(id3 > id2);
     send(&mut ws, &res_text(id3, "needs_login", 0)).await;
     assert_eq!(join(h).await, Ok(CmdReply { r: ResultCode::NeedsLogin, ms: 0 }));
@@ -364,7 +408,7 @@ async fn n9_a_result_as_the_first_message_closes_4400() {
 async fn n10_a_command_over_the_message_limit_is_too_long_and_nothing_is_sent() {
     let rig = start(Some(TOK)).await;
     let mut ws = connect(&rig, 1).await;
-    let long = Command::CalOpen { url: format!("https://calendar.google.com/calendar/render?action=TEMPLATE&text={}", "a".repeat(5000)) };
+    let long = Command::CalSave { url: format!("https://calendar.google.com/calendar/render?action=TEMPLATE&text={}", "a".repeat(5000)) };
     assert_eq!(join(spawn_plain(&rig.link, long, Duration::from_secs(5))).await, Err(LinkError::TooLong));
     nothing_for(&mut ws, 200).await;
     // The channel is still free: the next request is the first thing the client sees.
@@ -486,7 +530,7 @@ fn n14_inner() {
         send(&mut ws, &res_text(id, "playing", 5)).await;
         assert!(join(h).await.is_ok());
         let cal = format!("https://calendar.google.com/calendar/render?action=TEMPLATE&text={title}&dates=20261116T093000Z/20261116T103000Z");
-        let h = spawn_plain(&rig.link, Command::CalOpen { url: cal }, Duration::from_millis(200));
+        let h = spawn_plain(&rig.link, Command::CalSave { url: cal }, Duration::from_millis(200));
         let _ = recv_cmd(&mut ws).await;
         assert_eq!(join(h).await, Err(LinkError::Timeout));
         send(&mut ws, &BAD_RESULTS[1].replace("ID", "1")).await;

@@ -4,7 +4,8 @@
 
 use super::provider::ProviderId;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// A wrapper type: no `Clone`, `Display`, `Serialize` or `specta::Type`; `Debug` prints "ApiKey(<redacted>)".
 pub struct ApiKey(String);
@@ -52,6 +53,8 @@ pub enum KeyError {
     Locked,
     Denied,
     Backend,
+    /// A Keychain read is still waiting (the macOS "Allow access" dialog): `TimedKeys` gave up on it.
+    Waiting,
 }
 
 pub trait KeyStore: Send + Sync {
@@ -168,6 +171,77 @@ impl KeyStore for KeyringStore {
     }
     fn delete(&self, _p: ProviderId) -> Result<(), KeyError> {
         Err(KeyError::Backend)
+    }
+}
+
+/// How long a Keychain read may wait (the macOS "Allow access" dialog) before the user is told.
+pub const KEY_WAIT: Duration = Duration::from_secs(30);
+
+/// "Is a read running?" flag plus a bell to wake whoever waits for it to end.
+type Busy = Arc<(Mutex<bool>, Condvar)>;
+
+/// Clears the busy flag when the read ends, also if it panics.
+struct Done(Busy);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        *self.0 .0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.0 .1.notify_all();
+    }
+}
+
+/// Wraps a store so `get` gives up after the wait with `KeyError::Waiting`. At most one Keychain read is
+/// outstanding: a read that outlived its wait keeps running on its own short thread, and a 2nd `get` waits for it
+/// (within its own wait) instead of starting another. `set` and `delete` pass straight through.
+pub struct TimedKeys {
+    inner: Arc<dyn KeyStore>,
+    wait: Duration,
+    busy: Busy,
+}
+
+impl TimedKeys {
+    pub fn new(inner: Arc<dyn KeyStore>, wait: Duration) -> Self {
+        TimedKeys { inner, wait, busy: Arc::new((Mutex::new(false), Condvar::new())) }
+    }
+}
+
+impl KeyStore for TimedKeys {
+    fn set(&self, p: ProviderId, key: &ApiKey) -> Result<(), KeyError> {
+        self.inner.set(p, key)
+    }
+    fn get(&self, p: ProviderId) -> Result<Option<ApiKey>, KeyError> {
+        let deadline = Instant::now() + self.wait;
+        // 1. Take the one read slot, waiting for an older read if there is one.
+        {
+            let (lock, bell) = &*self.busy;
+            let mut busy = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while *busy {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(KeyError::Waiting);
+                }
+                busy = bell.wait_timeout(busy, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
+            *busy = true;
+        }
+        // 2. Read on a helper thread so this call can stop waiting; the thread frees the slot when it ends.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (inner, done) = (self.inner.clone(), Done(self.busy.clone()));
+        let spawned = std::thread::Builder::new().name("so-keyget".into()).spawn(move || {
+            let _done = done;
+            let _ = tx.send(inner.get(p)); // nobody listening any more = the result is dropped
+        });
+        if spawned.is_err() {
+            // The closure (and its `Done`) was dropped: the slot is free again.
+            return Err(KeyError::Backend);
+        }
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(r) => r,
+            Err(_) => Err(KeyError::Waiting),
+        }
+    }
+    fn delete(&self, p: ProviderId) -> Result<(), KeyError> {
+        self.inner.delete(p)
     }
 }
 

@@ -3,15 +3,21 @@
 
 export const TAGS = ["AUTO", "SPOT", "GATE"];
 export const BRAINS = ["fake", "real"];
-export const CLEANUPS = ["event", "doc"];
+export const CLEANUPS = ["event", "event_saved", "doc"];
 /** CDP checks live in checks/<id>.mjs; mac checks are computed from macstate.js snapshots. */
-export const CDP_CHECKS = ["yt_playing", "tab_reuse", "cal_fields", "doc_open", "popup_contrast", "no_navigation"];
+export const CDP_CHECKS = ["yt_playing", "tab_reuse", "cal_fields", "doc_open", "popup_contrast", "no_navigation", "cal_saved", "none_open"];
 export const MAC_CHECKS = ["front_is_test_browser", "cursor_unmoved", "clipboard_unchanged", "real_chrome_never_started", "front_unchanged"];
-export const LOG_EXPECTS = ["fast_rule", "asks_question", "unsupported", "opened_or_not_found", "exec_done"];
+export const LOG_EXPECTS = ["fast_rule", "asks_question", "unsupported", "opened_or_not_found", "exec_done", "saved", "stopped_fast", "blocked"];
+/** App-log / activity-file checks (checks/log_check.mjs, lib/logcheck.mjs): read files, never a page. */
+export const LOG_CHECKS = ["activity_integers", "activity_has", "log_clean", "no_brain_line", "exec_res"];
+/** Titles checks/cleanup.mjs will delete (its TEST_TITLES) and weekday names for `friday`-style dates. */
+export const CLEANUP_TITLES = ["Review", "Sync", "Dentist"];
+export const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+export const HOOK_STATES = ["after_task", "approval_pending"];
 export const KINDS = ["phrase", "invariant"];
 export const PRES = ["none", "browser_quit", "youtube_tab_open"];
 export const LABEL = "debug/CfT/typed";
-const ROW_RE = /^(?:F\d{1,2}|V[1-5])$/;
+const ROW_RE = /^(?:[FM]\d{1,2}|V[1-5])$/;
 const MAX_PHRASE_BYTES = 200; // debug_input::MAX_LINE_BYTES
 
 const isInt = (n) => Number.isInteger(n);
@@ -50,6 +56,31 @@ export function validateSuite(suite) {
     if (r.kind === "invariant") {
       if (phrases.length || perPhrase.length) err.push(`${at}: an invariant row has no phrases`);
     } else if (phrases.length === 0 && perPhrase.length === 0) err.push(`${at}: needs a phrase`);
+    // 7a: phrases sent after the row's checks (e.g. "stop" to drop a pending review), and idle-RAM hooks (M8).
+    for (const [ei, p] of (r.epilogue ?? []).entries()) {
+      if (typeof p !== "string" || p.trim() === "" || Buffer.byteLength(p, "utf8") > MAX_PHRASE_BYTES || /[\u0000-\u001f]/.test(p)) err.push(`${at}: epilogue[${ei}] is not a valid phrase`);
+    }
+    for (const [hi, h] of (r.hooks ?? []).entries()) {
+      if (h?.id !== "idle_ram" || !HOOK_STATES.includes(h.state) || !isInt(h.afterPhrase) || h.afterPhrase < 0 || h.afterPhrase >= phrases.length) err.push(`${at}: hooks[${hi}] needs id idle_ram, a state and afterPhrase inside phrases`);
+      else if (!isInt(h.waitS) || h.waitS < 1 || h.waitS > 600) err.push(`${at}: hooks[${hi}] waitS must be an integer 1..600`);
+    }
+    if (r.patterns !== undefined) {
+      // One log pattern per phrase: `run.sh say <phrase> <pattern>` waits for the first line matching it.
+      if (!Array.isArray(r.patterns) || r.patterns.length !== phrases.length) err.push(`${at}: patterns must be an array with one entry per phrase`);
+      else for (const [pi, pat] of r.patterns.entries()) {
+        let ok = typeof pat === "string" && pat !== "" && pat.length <= 80 && !/[\u0000-\u001f]/.test(pat);
+        if (ok) { try { new RegExp(pat); } catch { ok = false; } }
+        if (!ok) err.push(`${at}: patterns[${pi}] is not a short valid regular expression`);
+      }
+    }
+    for (const cp of [r.cleanupParams, ...perPhrase.map((p) => p.cleanupParams)]) {
+      if (cp === undefined) continue;
+      const okTitle = CLEANUP_TITLES.includes(cp?.title);
+      const okDay = (isInt(cp?.dayOffset) && cp.dayOffset >= 0 && cp.dayOffset <= 7) !== (WEEKDAYS.includes(cp?.weekday));
+      if (!okTitle || !okDay) err.push(`${at}: cleanupParams need an allowlisted title and exactly one of dayOffset (0..7) or weekday`);
+      // event_saved deletes by title AND start time (HH:MM, 24h), and resolveCleanupDate needs it for same-weekday dates.
+      if (r.cleanup === "event_saved" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(cp?.time ?? "")) err.push(`${at}: cleanupParams.time must be HH:MM (24h) for event_saved`);
+    }
     if (r.minPasses !== undefined && (!isInt(r.minPasses) || r.minPasses < 1 || r.minPasses > (r.runs ?? 1))) err.push(`${at}: minPasses must be an integer 1..runs`);
     if (r.interrupt !== undefined && !(isInt(r.interrupt?.quitAfterMs) && isInt(r.interrupt?.settleMs))) err.push(`${at}: interrupt needs integer quitAfterMs and settleMs`);
     for (const p of phrases) {
@@ -59,7 +90,7 @@ export function validateSuite(suite) {
     }
     const checks = r.checks ?? [];
     if (!Array.isArray(checks)) err.push(`${at}: checks must be an array`);
-    else for (const c of checks) if (![...CDP_CHECKS, ...MAC_CHECKS].includes(c)) err.push(`${at}: unknown check "${c}"`);
+    else for (const c of checks) if (![...CDP_CHECKS, ...MAC_CHECKS, ...LOG_CHECKS].includes(c)) err.push(`${at}: unknown check "${c}"`);
     if (r.expect !== undefined && !LOG_EXPECTS.includes(r.expect)) err.push(`${at}: expect must be one of ${LOG_EXPECTS.join("/")}`);
     for (const [pi, p] of perPhrase.entries()) {
       if (typeof p.phrase !== "string" || p.phrase.trim() === "") err.push(`${at}: perPhrase[${pi}] needs a phrase`);

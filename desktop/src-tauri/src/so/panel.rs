@@ -7,7 +7,7 @@ use super::hotkey::watcher::TalkSink;
 use super::settings::HotkeyChoice;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow};
@@ -48,6 +48,20 @@ impl Line {
 pub struct PanelPayload {
     pub v: u8,
     pub lines: Vec<Line>,
+    /// 7a: a review (title, full text, key hint) for an approval; the panel then shows the larger window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewView>,
+}
+
+/// The most characters of a review body that reach the panel.
+pub const MAX_REVIEW_CHARS: usize = crate::so::brain::draft::MAX_DRAFT_CHARS;
+
+/// What the panel shows while an approval waits. `body` is at most 16,000 characters. Text only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewView {
+    pub title: String,
+    pub body: String,
+    pub keys: String,
 }
 
 impl PanelPayload {
@@ -61,7 +75,7 @@ impl PanelPayload {
                 kind: l.kind,
             })
             .collect();
-        PanelPayload { v: 1, lines }
+        PanelPayload { v: 1, lines, review: None }
     }
 
     /// The only JS ever sent to the panel: `window.soPanel.set(JSON.parse(<string literal>))`,
@@ -70,8 +84,22 @@ impl PanelPayload {
         // Encode twice: first to JSON text, then that text as a JSON string literal. A JSON string
         // literal is also a valid JS string literal, so quotes, backslashes and control characters
         // can never break out of it. serde_json escapes control characters (incl. newlines).
+        // A review body longer than MAX_REVIEW_CHARS is cut again here (defence in depth: the builder of a
+        // `ReviewView` already keeps to the limit, but nothing longer may ever go through `eval`).
+        let cut;
+        let shown = match &self.review {
+            Some(r) if r.body.chars().nth(MAX_REVIEW_CHARS).is_some() => {
+                cut = PanelPayload {
+                    v: self.v,
+                    lines: self.lines.clone(),
+                    review: Some(ReviewView { title: r.title.clone(), body: r.body.chars().take(MAX_REVIEW_CHARS).collect(), keys: r.keys.clone() }),
+                };
+                &cut
+            }
+            _ => self,
+        };
         let json =
-            serde_json::to_string(self).unwrap_or_else(|_| String::from("{\"v\":1,\"lines\":[]}"));
+            serde_json::to_string(shown).unwrap_or_else(|_| String::from("{\"v\":1,\"lines\":[]}"));
         let literal = serde_json::to_string(&json).unwrap_or_else(|_| String::from("\"\""));
         // Also escape `<` (so `</script>` never appears raw) and U+2028/2029 (legal in JSON, but
         // older JS engines treat them as line breaks). `\u003c` etc. are valid JSON escapes too.
@@ -92,6 +120,9 @@ pub trait PanelOut: Send + Sync {
     fn sticky(&self) -> bool {
         false
     }
+    /// Is a review (not a plain line or warning) the last thing written to this panel, and not hidden since?
+    /// Every write sets it, so raw writers (warnings) clear it too. No default: each panel must answer.
+    fn review_shown(&self) -> bool;
 }
 
 /// What the panel does for a talk event.
@@ -128,7 +159,7 @@ pub fn action_for(event: TalkEvent, hotkey: HotkeyChoice) -> PanelAction {
             PanelAction::ShowThenHide(one("Stopped".into(), Kind::Info), HIDE_AFTER_STOP)
         }
         TalkEvent::Cancelled(_) => PanelAction::Hide,
-        TalkEvent::Armed | TalkEvent::Disarmed => PanelAction::Ignore,
+        TalkEvent::Armed | TalkEvent::Disarmed | TalkEvent::Chord(..) | TalkEvent::StopRequest => PanelAction::Ignore,
     }
 }
 
@@ -158,7 +189,7 @@ impl PanelSink {
 
 impl TalkSink for PanelSink {
     fn on_event(&self, event: TalkEvent) {
-        if matches!(event, TalkEvent::Armed | TalkEvent::Disarmed) {
+        if matches!(event, TalkEvent::Armed | TalkEvent::Disarmed | TalkEvent::Chord(..) | TalkEvent::StopRequest) {
             return; // never touches the panel or the hide timer
         }
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -188,6 +219,8 @@ pub struct TaggedPanel {
     panel: Arc<dyn PanelOut>,
     /// Highest talk id seen. The lock is held while writing, so two writes cannot interleave.
     newest: Mutex<u64>,
+    /// Called after a hide that was applied (see `set_after_hide`). A `OnceLock` is a cell that is filled once.
+    after_hide: OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl TaggedPanel {
@@ -195,7 +228,21 @@ impl TaggedPanel {
         TaggedPanel {
             panel,
             newest: Mutex::new(0),
+            after_hide: OnceLock::new(),
         }
+    }
+
+    /// Is a review the thing on screen right now? The real panel remembers whether its last write was a review
+    /// (`review_shown`, also cleared by raw warnings); never true while sticky. Writes that were dropped (stale or
+    /// sticky) never reach the panel, so change nothing. Takes no lock, so any thread may ask.
+    pub fn review_on_screen(&self) -> bool {
+        self.panel.review_shown() && !self.panel.sticky()
+    }
+
+    /// Sets what runs after a hide that was applied (not a stale one that was dropped), once `newest` is
+    /// released, so the hook may write to this panel again. The first call wins. 7a: re-shows a pending review.
+    pub fn set_after_hide(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.after_hide.set(f);
     }
 
     pub fn show(&self, talk_id: u64, payload: PanelPayload) {
@@ -208,14 +255,26 @@ impl TaggedPanel {
     }
 
     pub fn hide(&self, talk_id: u64) {
-        let mut newest = self.newest.lock().unwrap_or_else(|e| e.into_inner());
-        if talk_id < *newest || self.panel.sticky() {
-            return;
+        {
+            let mut newest = self.newest.lock().unwrap_or_else(|e| e.into_inner());
+            if talk_id < *newest || self.panel.sticky() {
+                return;
+            }
+            *newest = talk_id;
+            self.panel.hide();
+            set_last(None);
         }
-        *newest = talk_id;
-        self.panel.hide();
-        set_last(None);
+        if let Some(f) = self.after_hide.get() {
+            f();
+        }
     }
+}
+
+/// A fresh owner id for `TaggedPanel` (each talk, injected transcript, resume and review re-show takes
+/// one; the newest owner wins). Ids only ever go up, also across threads.
+pub fn next_owner() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 /// Panel page navigation rule: own page only. Dev server URL only when `debug` is true.
@@ -231,6 +290,10 @@ pub fn nav_allowed(url: &tauri::Url, debug: bool) -> bool {
 pub const LABEL: &str = "so_panel";
 const WIDTH: f64 = 440.0;
 const HEIGHT: f64 = 200.0;
+/// A review (an approval waiting) uses a larger window that takes the mouse wheel, so a long draft can be
+/// scrolled; it still never takes focus.
+const REVIEW_WIDTH: f64 = 520.0;
+const REVIEW_HEIGHT: f64 = 420.0;
 /// Distance from the top of the screen, in logical points / device-independent pixels.
 const TOP_OFFSET: f64 = 40.0;
 
@@ -282,12 +345,21 @@ fn monitor_for_cursor(app: &AppHandle) -> Option<tauri::Monitor> {
     found.or(primary)
 }
 
-/// Top-center, `TOP_OFFSET` down, on the monitor under the mouse.
-fn place(app: &AppHandle, win: &WebviewWindow) {
+/// Window size and mouse handling for a payload: a review gets the large window with cursor events ON (wheel
+/// scroll), everything else the small click-through one.
+fn size_for(win: &WebviewWindow, review: bool) -> f64 {
+    let (w, h) = if review { (REVIEW_WIDTH, REVIEW_HEIGHT) } else { (WIDTH, HEIGHT) };
+    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize { width: w, height: h }));
+    let _ = win.set_ignore_cursor_events(!review);
+    w
+}
+
+/// Top-center (for a window `width` wide), `TOP_OFFSET` down, on the monitor under the mouse.
+fn place(app: &AppHandle, win: &WebviewWindow, width: f64) {
     if let Some(m) = monitor_for_cursor(app) {
         // Monitor position/size are physical, in that monitor's own scale: divide by it to get points.
         let s = m.scale_factor();
-        let x = m.position().x as f64 / s + (m.size().width as f64 / s - WIDTH) / 2.0;
+        let x = m.position().x as f64 / s + (m.size().width as f64 / s - width) / 2.0;
         let y = m.position().y as f64 / s + TOP_OFFSET;
         let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }));
     }
@@ -382,7 +454,7 @@ pub fn create(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(LABEL) {
         let _ = win.set_ignore_cursor_events(true);
     }
-    app.manage(PanelHandle(Arc::new(TauriPanel { app: app.clone(), sticky: std::sync::atomic::AtomicBool::new(false) })));
+    app.manage(PanelHandle(Arc::new(TauriPanel { app: app.clone(), sticky: std::sync::atomic::AtomicBool::new(false), review: std::sync::atomic::AtomicBool::new(false) })));
 }
 
 /// Managed app state holding the real panel (so commands and start-up code can reach it).
@@ -396,9 +468,15 @@ pub fn panel_out(app: &AppHandle) -> Arc<dyn PanelOut> {
 struct TauriPanel {
     app: AppHandle,
     sticky: std::sync::atomic::AtomicBool,
+    /// The last show carried a review and no hide since (an `AtomicBool` is a flag any thread reads lock-free).
+    review: std::sync::atomic::AtomicBool,
 }
 
 impl PanelOut for TauriPanel {
+    fn review_shown(&self) -> bool {
+        self.review.load(Ordering::SeqCst)
+    }
+
     fn set_sticky(&self, on: bool) {
         self.sticky.store(on, Ordering::SeqCst);
     }
@@ -408,19 +486,22 @@ impl PanelOut for TauriPanel {
     }
 
     fn show(&self, payload: PanelPayload) {
+        self.review.store(payload.review.is_some(), Ordering::SeqCst);
         set_last(Some(payload.clone()));
         let app = self.app.clone();
         // Windows must be touched on the main thread.
         let _ = self.app.run_on_main_thread(move || {
             if let Some(win) = app.get_webview_window(LABEL) {
+                let width = size_for(&win, payload.review.is_some());
                 push(&win, &payload);
-                place(&app, &win);
+                place(&app, &win, width);
                 let _ = win.show();
             }
         });
     }
 
     fn hide(&self) {
+        self.review.store(false, Ordering::SeqCst);
         set_last(None);
         let app = self.app.clone();
         let _ = self.app.run_on_main_thread(move || {

@@ -91,10 +91,10 @@ describe("isCode: exactly 6 ASCII digits", () => {
 // ---------------- step 6: E2 resMsg + R, and the cmd / cancel messages ----------------
 import { R, resMsg } from "../../../chrome-extension/lib/protocol.js";
 
-const CODES = ["playing", "ad", "paused", "no_video", "editor_open", "needs_login", "consent", "no_access", "timeout", "bad_cmd", "busy", "unsafe", "cancelled", "error"];
+const CODES = ["playing", "ad", "paused", "no_video", "editor_open", "needs_login", "consent", "no_access", "timeout", "bad_cmd", "busy", "unsafe", "cancelled", "error", "saved", "not_front"]; // 7a: + saved, not_front (16)
 
 describe("E2 (step 6) R and resMsg", () => {
-  it("R is a frozen enum of exactly the 14 result codes", () => {
+  it("R is a frozen enum of exactly the 16 result codes (7a: + saved, not_front)", () => {
     expect(Object.isFrozen(R)).toBe(true);
     expect([...Object.values(R)].sort()).toEqual([...CODES].sort());
   });

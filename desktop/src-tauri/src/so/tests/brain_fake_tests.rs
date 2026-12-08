@@ -57,3 +57,36 @@ fn fk5_the_fake_reads_the_phrase_from_the_wrapped_transcript_only() {
     assert!(matches!(parse(&raw), Ok(BrainOutput::Plan(_))), "{raw}");
     assert!(FakeProvider::new().check_key(&key(KEY_SENTINEL)).is_ok());
 }
+
+// ---------- step 7a fix round 3 (SF5): the debug fake Docs writer ----------
+// Expected public item (builder adds it in brain/fake.rs, debug builds only): `FakeWriter` with `new()` (no
+// arguments: no provider, no key, no network), implementing `brain::draft::Writer`. `stt/mod.rs` uses it as
+// the writer when `SO_BRAIN_FAKE=1`.
+use crate::so::brain::draft::{clean_draft, Writer};
+use crate::so::brain::fake::FakeWriter;
+
+#[test]
+fn fw1_the_fake_writer_gives_a_fixed_multi_line_draft_with_an_img_onerror_line_and_an_emoji() {
+    let w = FakeWriter::new();
+    let a = w.draft("Causes of WWII", 300).expect("a draft with no key and no network");
+    assert!(a.lines().count() >= 3, "multi-line: {a:?}");
+    assert!(a.lines().any(|l| l.trim() == "<img src=x onerror=alert(1)>"), "an <img onerror> line of its own: {a:?}");
+    assert!(a.chars().any(|c| (c as u32) > 0xFFFF), "an emoji outside the BMP (checks the review's surrogate handling): {a:?}");
+    // fixed text: the same for any topic and word count
+    assert_eq!(w.draft("something else", 50), Ok(a.clone()));
+    assert_eq!(FakeWriter::new().draft("Causes of WWII", 300), Ok(a));
+}
+
+#[test]
+fn fw2_the_fake_draft_is_already_clean_so_the_review_and_the_paste_see_the_same_text() {
+    let a = FakeWriter::new().draft("t", 300).expect("a draft");
+    assert_eq!(clean_draft(&a), Ok(a));
+}
+
+#[test]
+fn fw3_the_fake_writer_is_a_writer_object_and_never_fails_on_odd_input() {
+    let w: std::sync::Arc<dyn Writer> = std::sync::Arc::new(FakeWriter::new());
+    for (topic, words) in [("", 0u16), ("x", 1), ("a <topic> & more", 2_000), ("\u{1F600}", u16::MAX)] {
+        assert!(w.draft(topic, words).is_ok(), "{topic:?} {words}");
+    }
+}

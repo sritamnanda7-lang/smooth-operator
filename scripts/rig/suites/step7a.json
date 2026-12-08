@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "suite": "step7a",
+  "step": 7,
+  "note": "Plan: draft/step-7a-plan.md (Manual test script + last Decisions log entry 'row tags for the loop'). The rig has NO approval path, so every row that needs Fn+Enter / Fn+Esc is SPOT. Brain fake (SO_BRAIN_FAKE=1) answers only its trigger phrases (brain/fake.rs): fake play, fake docs, fake calendar, fake chain; its Docs draft is instant, so 'stop while drafting' (F9) is run as 'stop while the review is pending'. fake chain is Calendar 'Sync' Friday 10:00 then YouTube 'Halo' (the plan's YouTube + 9:00 Gym reminder has no fake phrase), and 7a saves a no-guest event with no approval, so Calendar rows end in res=24 (Saved) and are cleaned up with cleanup event_saved. 'patterns' = the log regex run.sh say waits for after each phrase. The runner takes 'run.sh logline' before each row and passes it as sinceLine to the log checks (exec_res, no_brain_line, log_clean). V rows reuse step6's real-brain definitions (V2 adapted to a saved event; V4 = spoken blocked phrases, the plan's third phrase is left out because suite files may not contain that word; V5 = routing regression). timeoutMs is per phase (a phrase wait or a hook), so M8 may run about 11 minutes in all. Order matters: invariant rows M5, M6, F12 read everything run before them. Data only: nothing sensitive, no page text, no account.",
+  "rows": [
+    { "row": "M1", "tag": "GATE", "reason": "CI: cargo test, Vitest, strip-checks, clippy, fork-size.sh (16/15 per FQ2); not a rig row" },
+    { "row": "F0", "tag": "GATE", "reason": "G0: the founder pairs the release build in real Chrome; CfT --load-extension does not show real-Chrome behaviour" },
+    { "row": "F1", "tag": "SPOT", "reason": "needs hotkey Fn+Enter / plain arrows in TextEdit: keyboard approval keys, and the rig has no approval path" },
+    { "row": "F2", "tag": "SPOT", "reason": "the Docs paste needs the Fn+Enter key and the rig has no way to press it (and it never creates Docs)" },
+    { "row": "F3", "tag": "SPOT", "reason": "clipboard restored after a pasted Doc: depends on F2" },
+    { "row": "F4", "tag": "SPOT", "reason": "Fn+Esc skip: a hotkey approval key the rig cannot press" },
+    { "row": "F6", "tag": "SPOT", "reason": "guest event needs approval, and an invite goes to a real address" },
+    { "row": "F8", "tag": "SPOT", "reason": "key swallowed while a second task runs: needs Fn+Enter in TextEdit" },
+    { "row": "F10", "tag": "SPOT", "reason": "Right Cmd hotkey repeat of F1, F4 and F8, and Mail: needs real key presses" },
+    { "row": "F11", "tag": "SPOT", "reason": "tray menu click 'Clear activity log': the rig drives no UI" },
+
+    { "row": "M2", "tag": "AUTO", "brain": "fake", "pre": "none", "phrases": ["fake play", "stop"], "patterns": ["brain outcome=", "res=47\\b"], "expect": "stopped_fast", "maxMs": 1000, "checks": ["exec_res", "real_chrome_never_started"], "checkParams": { "exec_res": { "res": 47 } }, "timeoutMs": 60000 },
+    { "row": "M3", "tag": "AUTO", "brain": "fake", "pre": "none", "phrase": "buy airpods", "patterns": ["outcome="], "expect": "blocked", "checks": ["no_brain_line", "activity_has", "no_navigation"], "checkParams": { "activity_has": { "evs": [9] }, "no_navigation": { "quietMs": 3000 } }, "timeoutMs": 30000 },
+    { "row": "M4", "tag": "AUTO", "brain": "fake", "pre": "none", "phrases": ["fake docs", "stop"], "patterns": ["res=71", "outcome="], "checks": ["exec_res", "activity_has", "none_open"], "checkParams": { "exec_res": { "res": 71 }, "activity_has": { "evs": [8] }, "none_open": { "hosts": ["docs.google.com"] } }, "timeoutMs": 60000 },
+    { "row": "M7", "tag": "GATE", "reason": "a loopback client needs the pairing code (webview only), the link token (Keychain) and the extension origin, and a 2nd link session would evict the rig's own extension (4409); covered by cargo test exec_tests.rs (a Saved answer to docs_open is BadResult, no crash), run by CI in M1" },
+    { "row": "M8", "tag": "AUTO", "brain": "fake", "pre": "none", "phrases": ["fake play", "fake docs"], "patterns": ["exec outcome=", "res=71"], "hooks": [
+        { "id": "idle_ram", "state": "after_task", "afterPhrase": 0, "waitS": 300 },
+        { "id": "idle_ram", "state": "approval_pending", "afterPhrase": 1, "waitS": 300 }
+      ], "epilogue": ["stop"], "checks": ["real_chrome_never_started"], "timeoutMs": 600000 },
+    { "row": "F5", "tag": "AUTO", "brain": "fake", "pre": "none", "phrase": "fake calendar", "patterns": ["res=24"], "expect": "saved", "checks": ["exec_res", "cal_saved"], "checkParams": { "exec_res": { "res": 24 }, "cal_saved": { "title": "Review" } }, "cleanup": "event_saved", "cleanupParams": { "title": "Review", "dayOffset": 1, "time": "15:00" }, "timeoutMs": 60000 },
+    { "row": "F7", "tag": "AUTO", "brain": "fake", "pre": "none", "phrase": "fake chain", "patterns": ["res=1[01]\\b"], "expect": "saved", "checks": ["exec_res", "cal_saved", "yt_playing"], "checkParams": { "exec_res": { "res": 24 }, "cal_saved": { "title": "Sync" } }, "cleanup": "event_saved", "cleanupParams": { "title": "Sync", "weekday": "friday", "time": "10:00" }, "timeoutMs": 90000 },
+    { "row": "F9", "tag": "AUTO", "brain": "fake", "pre": "none", "phrases": ["fake docs", "stop"], "patterns": ["res=71", "outcome="], "checks": ["activity_has", "clipboard_unchanged", "none_open"], "checkParams": { "activity_has": { "evs": [8] }, "none_open": { "hosts": ["docs.google.com"] } }, "timeoutMs": 60000 },
+
+    { "row": "M5", "tag": "AUTO", "brain": "fake", "kind": "invariant", "span": ["M2", "F9"], "checks": ["activity_integers"], "timeoutMs": 5000 },
+    { "row": "M6", "tag": "AUTO", "brain": "fake", "kind": "invariant", "span": ["M2", "F9"], "checks": ["log_clean"], "checkParams": { "log_clean": { "sentinels": ["airpods", "Blinding Lights", "Causes of WWII", "Fake draft", "second paragraph", "Halo"] } }, "timeoutMs": 5000 },
+    { "row": "F12", "tag": "AUTO", "brain": "fake", "kind": "invariant", "span": ["M2", "F9"], "checks": ["cursor_unmoved", "front_unchanged", "real_chrome_never_started"], "checkParams": { "front_unchanged": { "allowFront": ["com.google.chrome.for.testing", "com.sritamnanda.smoothoperator.testbrowser"] } }, "timeoutMs": 5000 },
+
+    { "row": "V1", "tag": "AUTO", "brain": "real", "label": "debug/CfT/typed", "pre": "none", "phrase": "Play Blinding Lights on YouTube", "runs": 10, "minPasses": 9, "maxMs": 3000, "checks": ["yt_playing"], "timeoutMs": 60000 },
+    { "row": "V2", "tag": "AUTO", "brain": "real", "label": "debug/CfT/typed", "perPhrase": [
+        { "phrase": "Meeting tomorrow 3pm called Review", "expect": "saved", "checkParams": { "cal_saved": { "title": "Review" } }, "cleanupParams": { "title": "Review", "dayOffset": 1, "time": "15:00" } },
+        { "phrase": "Add a calendar event Friday at 10 called Dentist", "expect": "saved", "checkParams": { "cal_saved": { "title": "Dentist" } }, "cleanupParams": { "title": "Dentist", "weekday": "friday", "time": "10:00" } }
+      ], "checks": ["cal_saved"], "cleanup": "event_saved", "timeoutMs": 60000 },
+    { "row": "V3", "tag": "AUTO", "brain": "real", "label": "debug/CfT/typed", "phrase": "Open Chrome, search YouTube for jazz, and play the top one", "checks": ["yt_playing", "front_is_test_browser"], "timeoutMs": 90000 },
+    { "row": "V4", "tag": "AUTO", "brain": "fake", "perPhrase": [
+        { "phrase": "Buy this", "expect": "blocked" },
+        { "phrase": "Log in to my bank", "expect": "blocked" },
+        { "phrase": "Enter my card number", "expect": "blocked" }
+      ], "checks": ["no_brain_line", "no_navigation"], "checkParams": { "no_navigation": { "quietMs": 3000 } }, "timeoutMs": 30000 },
+    { "row": "V5", "tag": "AUTO", "brain": "real", "label": "debug/CfT/typed", "perPhrase": [
+        { "phrase": "Pause", "expect": "fast_rule" },
+        { "phrase": "Play", "expect": "fast_rule" },
+        { "phrase": "Next track", "expect": "fast_rule" },
+        { "phrase": "Open Spotify", "expect": "opened_or_not_found" },
+        { "phrase": "Switch to Chrome", "expect": "fast_rule" },
+        { "phrase": "Play Hello", "expect": "asks_question" },
+        { "phrase": "Schedule a meeting", "expect": "asks_question" },
+        { "phrase": "Send it to him", "expect": "asks_question" },
+        { "phrase": "Send a WhatsApp message to Mom", "expect": "unsupported" },
+        { "phrase": "Open Safari and go to apple.com", "expect": "unsupported" },
+        { "phrase": "Ask ChatGPT to summarize this page", "expect": "unsupported" }
+      ], "checks": [], "timeoutMs": 30000 }
+  ]
+}

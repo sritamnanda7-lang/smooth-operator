@@ -15,6 +15,7 @@ pub mod real;
 
 use crate::so::brain::plan::Step;
 use crate::so::panel::Line;
+use crate::so::safety::approval::Grant;
 use std::time::Instant;
 
 /// What a router did with a transcript. `Handled` lines are shown under "Heard: ...".
@@ -52,6 +53,11 @@ pub trait SlowRouter: Send + Sync {
 pub trait PlanRunner: Send + Sync {
     /// Blocks until the task ends; `show` writes lines for this talk. Returns hold seconds for the last lines.
     fn run_plan(&self, steps: &[Step], show: &dyn Fn(Vec<Line>)) -> u64;
+    /// 7a: runs the rest of a parked task after an approval. `Err(grant)` = not run (another task is
+    /// running); the caller restores the grant. Default: not supported.
+    fn resume_plan(&self, g: Grant, _show: &dyn Fn(Vec<Line>)) -> Result<u64, Grant> {
+        Err(g)
+    }
 }
 
 /// Shown at once while the brain works.

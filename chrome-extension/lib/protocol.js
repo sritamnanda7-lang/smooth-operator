@@ -83,6 +83,8 @@ export const R = Object.freeze({
   unsafe: "unsafe",
   cancelled: "cancelled",
   error: "error",
+  saved: "saved",
+  not_front: "not_front",
 });
 
 /** The only place a `res` message is built. An unknown code goes out as `error`; ms is an integer 0..MAX_MS. */

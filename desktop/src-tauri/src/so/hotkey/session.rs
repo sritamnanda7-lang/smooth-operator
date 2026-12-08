@@ -10,9 +10,13 @@
 //! - FreeTalk: the press that started it: `Dirty` before its release -> Cancelled(FreeTalk); its clean
 //!   release -> nothing. Later: a new press (`Down`) ends the talk on its clean `Release` -> Stopped(FreeTalk);
 //!   `Hold` during FreeTalk never starts push-to-talk; a `Dirty` press does not end it.
+//! - `Chord` (7a, Enter/Esc with the hotkey held): Armed -> Disarmed (never a talk); PushToTalk -> Cancelled;
+//!   free-talk keeps running (a chord press does not end it). The engine adds the `TalkEvent::Chord` itself.
 //! - `reset()` (hotkey changed): active talk -> Cancelled(mode); Idle -> None. Always ends in Idle.
 
 use super::detector::DetOut;
+use crate::so::safety::approval::ChordKey;
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -29,6 +33,10 @@ pub enum TalkEvent {
     Started(Mode),
     Stopped(Mode),
     Cancelled(Mode),
+    /// 7a: hotkey+Enter / hotkey+Esc, with the time the press began.
+    Chord(ChordKey, Instant),
+    /// 7a: Esc twice within `ESC_GAP`.
+    StopRequest,
 }
 
 /// Free-talk is "listening until a hotkey press ends it". These are the steps inside it.
@@ -86,6 +94,7 @@ impl Session {
                 None
             }
             (State::Armed, DetOut::Dirty)
+            | (State::Armed, DetOut::Chord(_))
             | (State::Armed, DetOut::Release { clean: false })
             | (State::Tapped, DetOut::Dirty)
             | (State::Tapped, DetOut::TapExpired) => {
@@ -109,6 +118,7 @@ impl Session {
                 Some(TalkEvent::Stopped(PushToTalk))
             }
             (State::PushToTalk, DetOut::Dirty)
+            | (State::PushToTalk, DetOut::Chord(_))
             | (State::PushToTalk, DetOut::Release { clean: false }) => {
                 self.state = State::Idle;
                 Some(TalkEvent::Cancelled(PushToTalk))
@@ -126,7 +136,7 @@ impl Session {
                 self.state = State::FreeTalk(Free::Ending { dirty: false });
                 None
             }
-            (State::FreeTalk(Free::Ending { .. }), DetOut::Dirty) => {
+            (State::FreeTalk(Free::Ending { .. }), DetOut::Dirty | DetOut::Chord(_)) => {
                 self.state = State::FreeTalk(Free::Ending { dirty: true });
                 None
             }

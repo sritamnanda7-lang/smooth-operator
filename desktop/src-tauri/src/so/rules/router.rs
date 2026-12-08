@@ -15,6 +15,7 @@ use std::time::Instant;
 pub const PLAY_PAUSE_TEXT: &str = "Play/pause sent";
 pub const NEXT_TEXT: &str = "Next track";
 pub const PREVIOUS_TEXT: &str = "Previous track";
+pub const NOTHING_TO_STOP_TEXT: &str = "Nothing to stop";
 pub const NO_ACCESSIBILITY_TEXT: &str = "Media keys need Accessibility: System Settings → Privacy & Security → Accessibility";
 
 pub struct FastRouter {
@@ -100,6 +101,9 @@ impl TranscriptRouter for FastRouter {
             Some(FastCommand::Media(key)) => self.media(key, stopped_at),
             Some(FastCommand::Open(x)) => self.app(&x, false, stopped_at),
             Some(FastCommand::SwitchTo(x)) => self.app(&x, true, stopped_at),
+            // The sink answers a spoken stop through `Controls` before it routes; a router used on its own (no
+            // controls) has nothing running to stop.
+            Some(FastCommand::Stop) => self.done(8, stopped_at, Line::new(NOTHING_TO_STOP_TEXT, Kind::Info)),
             None => {
                 let ms = self.clock.now().saturating_duration_since(stopped_at).as_millis() as u64;
                 metrics::fast_rule(0, ms);
