@@ -42,7 +42,7 @@ const ms = (m, o) => Date.UTC(+m[o], +m[o + 1] - 1, +m[o + 2], +m[o + 3], +m[o +
 // A real calendar moment: Date.UTC rolls month 13 over, so read it back.
 const real = (m, o) => new Date(ms(m, o)).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z") === `${m[o]}${m[o + 1]}${m[o + 2]}T${m[o + 3]}${m[o + 4]}${m[o + 5]}Z`;
 
-/** Same rules as the app's email_ok: at most 254 characters, no blanks, one @, local part 1..64, domain of 2+ labels. */
+/** Mirrors the app's email_ok rules, except the app also refuses , ; " < > in the local part (the comma split below fails closed): at most 254 characters, no blanks, one @, local part 1..64, domain of 2+ labels. */
 function emailOk(a) {
   if (cpLen(a) > 254 || BLANK.test(a)) return false;
   const p = a.split("@");

@@ -44,12 +44,15 @@ export function makeTasks({ chrome, ready, now, sleep }) {
     const tabId = await open(cmd.url, false);
     await waitUrl(tabId, (u) => CAL_EDIT_RE.test(u), PAGE_POLL, Math.max(0, dl - now()));
     let blind = 0;
+    let clickAt = 0;
     for (;;) {
       const tab = await call(chrome.tabs.get(tabId));
       blind = tab.status === "complete" && !tab.url ? blind + 1 : 0;
       if (blind >= LOGIN_CHECKS) return R.needs_login;
       if (tab.url && CAL_EDIT_RE.test(tab.url)) {
         if (sig.r) return sig.r;
+        if (now() >= dl) return R.timeout;
+        clickAt = now();
         let a;
         let hung = false;
         try {
@@ -70,7 +73,7 @@ export function makeTasks({ chrome, ready, now, sleep }) {
       if (now() >= dl) return R.timeout;
       await nap(PAGE_POLL);
     }
-    const end = now() + CAL_SAVE_WAIT + 2000;
+    const end = clickAt + CAL_SAVE_WAIT + 2000;
     const late = (p) => Promise.race([p, sleep(Math.max(0, end - now())).then(() => Promise.reject(new Done(R.timeout)))]);
     let sent = !guests;
     try {
@@ -86,8 +89,7 @@ export function makeTasks({ chrome, ready, now, sleep }) {
     }
   }
 
-  async function exec(cmd, call0, sig) {
-    const call = call0;
+  async function exec(cmd, call, sig) {
     if (cmd.op === "docs_open") docTab = null; // a new Doc forgets the old one at once
     const checkTab = cmd.op === "docs_check" ? docTab : null;
     if (cmd.op === "docs_check") docTab = null; // one use, even if the check fails
@@ -133,7 +135,7 @@ export function makeTasks({ chrome, ready, now, sleep }) {
         if (now() >= end) return R.timeout;
         await nap(PAGE_POLL);
       }
-        docTab = tabId;
+      docTab = tabId;
       return R.editor_open;
     }
 
