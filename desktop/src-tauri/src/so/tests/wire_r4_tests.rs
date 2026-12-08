@@ -275,9 +275,13 @@ fn b1a_after_a_skip_note_a_newer_review_stays_approvable_when_the_notes_hide_is_
 fn b1a_after_an_expiry_note_a_newer_review_stays_approvable_when_the_notes_hide_is_dropped() {
     newer_review_survives_an_older_notes_hide(&|r| {
         r.clock.set(elapsed_ms(&r.clock) + 601_000);
-        assert!(r.desk.expire_due());
+        // The desk's own "so-approval" thread reads the same fake clock, so it may expire the approval first (it wakes on
+        // the park nudge). Either caller expires it exactly once; only the winner says the note, so wait for it.
+        let _ = r.desk.expire_due();
+        wait("the expiry note", || r.fake.all_line_texts().iter().any(|t| t == crate::so::safety::EXPIRED_TEXT));
+        assert!(r.desk.parked().is_none(), "expired: {:?}", r.fake.ops());
         // `ExpiryHook` says the note through the controls' ui; its hide timer is the first one queued.
-        assert!(r.fake.all_line_texts().iter().any(|t| t == crate::so::safety::EXPIRED_TEXT), "{:?}", r.fake.ops());
+        wait("the note's hide timer", || !r.timers.lock().unwrap().is_empty());
     });
 }
 
