@@ -17,7 +17,8 @@ APP=${SO_RIG_IDLE_APP:-$REPO/desktop/src-tauri/target/debug/bundle/macos/SO Debu
 echo "idle-hook: state=$STATE wait=${WAIT}s"
 # Attach mode: the app is already running, so its WebKit helpers pre-date idle-ram.sh's snapshot; SO_WEBKIT_ALL=1
 # counts them (rig machine: no other WebKit app open). No WebKit line in the output = the webview was not counted.
-OUT=$(SO_WEBKIT_ALL=1 SO_WAIT="$WAIT" SO_CPU_WINDOW="${SO_CPU_WINDOW:-60}" "$REPO/scripts/idle-ram.sh" "$APP") && rc=0 || rc=$?
+# The debug bundle's process is "smooth-operator-bin" (found on the Mac, 2026-12-08); override with SO_EXE_NAME.
+OUT=$(SO_EXE_NAME="${SO_EXE_NAME:-smooth-operator-bin}" SO_WEBKIT_ALL=1 SO_WAIT="$WAIT" SO_CPU_WINDOW="${SO_CPU_WINDOW:-60}" "$REPO/scripts/idle-ram.sh" "$APP") && rc=0 || rc=$?
 printf '%s\n' "$OUT"
 printf '%s\n' "$OUT" | grep -q 'WebKit' || { echo "idle-hook: no WebKit helper counted: the webview is missing from the total, do not trust it" >&2; exit 4; }
 exit "$rc"

@@ -24,7 +24,7 @@ Unverified until the Mac (spike S2): the page selectors in `checks/*.mjs` and `c
 ## Step 7a suite (suites/step7a.json)
 No approval path: rows that need Fn+Enter / Fn+Esc are SPOT. Per AUTO row the runner: `run.sh logline` (mark), then `run.sh say "<phrase>" "<pattern>"` per phrase (the row's `patterns`), then the row's checks
 (`node checks/run-check.mjs <id> '<params>'`, `node log-check.mjs <id> '{"sinceLine":N,"ino":I,"size":S,...}'` (N I S from `run.sh logmark` taken before the row)), then `epilogue` phrases, then cleanup (below).
-Invariant rows (M5, M6, F12) run after M2-F9. M8 takes about 11 minutes (two 300 s idle waits). Unverified until the Mac: the exec `res=` patterns in the suite, the `delete_saved_event` selectors, `none_open`/`cal_saved`, and the debug app's executable name for `idle-ram.sh` (`SO_EXE_NAME`).
+Invariant rows (M5, M6, F12) run after M2-F9. M8 takes about 11 minutes (two 300 s idle waits). Unverified until the Mac: the exec `res=` patterns in the suite, the `delete_saved_event` selectors, `none_open`/`cal_saved`, (debug app process = `smooth-operator-bin`, the default in `idle-hook.sh`; `SO_WEBKIT_ALL` counts every WebKit helper on the Mac, so close Safari, Mail and other WebKit apps for M8).
 
 ### Saved-event cleanup (7a review fixes)
 - Date: the runner computes the day with `resolveCleanupDate({dayOffset|weekday, time}, now)` (`lib/savedevent.mjs`, a copy of `resolve_date` in `so/exec/ops.rs`: the same weekday is today only while `time` is still ahead). Take `now` from the clock when the phrase was sent.
