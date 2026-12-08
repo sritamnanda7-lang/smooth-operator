@@ -498,7 +498,7 @@ fn x1_cargo_toml_is_identical_and_cargo_lock_differs_only_by_the_approved_audit_
     let old = git_text(&["show", &format!("{BRANCH_BASE}:desktop/src-tauri/Cargo.lock")]);
     let new = read("desktop/src-tauri/Cargo.lock");
     let (removed, added) = lock_allow::diff_outside_approved_strict(&old, &new);
-    assert!(removed.is_empty() && added.is_empty(), "Cargo.lock differs from {BRANCH_BASE} beyond the approved audit bump (01cd8b1: cookie/url/form_urlencoded): removed {removed:?}, added {added:?}");
+    assert!(removed.is_empty() && added.is_empty(), "Cargo.lock differs from {BRANCH_BASE} beyond the approved audit bump (01cd8b1: cookie/url/form_urlencoded; 2026-12-08: serde_json 1.0.157): removed {removed:?}, added {added:?}");
     assert_eq!(lock_allow::top_level(&old), lock_allow::top_level(&new));
 }
 

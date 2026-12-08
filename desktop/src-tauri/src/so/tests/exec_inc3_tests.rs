@@ -68,6 +68,28 @@ fn current_is_true_across_a_restore_and_false_after_a_newer_park() {
 }
 
 // ---------- special texts (S6, S10, FQ16) ----------
+// Inc 5 review S2: after the Save was sent, ANY non-clean answer may hide a saved event: one text, never a retry.
+#[test]
+fn s10_fix_s2_an_error_cancelled_or_bad_result_after_the_save_was_sent_says_the_event_may_have_been_saved() {
+    for first in [ok(Error), ok(Cancelled), ok(Playing), ok(EditorOpen), ok(NotFront), ok(Ad)] {
+        let r = Rig::new();
+        r.browser.script(vec![first, ok(Saved)]);
+        let (_, shown) = r.plan(&[cal("Review", &[])]);
+        assert!(has_line(&shown, "Took too long: the event may have been saved"), "{first:?}: {:?}", all_lines(&shown));
+        assert!(!has_line(&shown, "Something went wrong"), "{first:?}: {:?}", all_lines(&shown));
+        assert_eq!(r.browser.reqs().len(), 1, "never re-sent after it was sent: {first:?}");
+    }
+    // with guests (the approval path) the text is the same
+    for first in [ok(Error), ok(Cancelled), ok(Playing)] {
+        let r = Rig::new();
+        r.run(&[cal("Sync", &["a@b.co"])]);
+        r.browser.script(vec![first, ok(Saved)]);
+        let shown = r.approve_and_resume_shown();
+        assert!(has_line(&shown, "Took too long: the event may have been saved"), "{first:?}: {:?}", all_lines(&shown));
+        assert_eq!(r.browser.reqs().len(), 1, "{first:?}");
+    }
+}
+
 #[test]
 fn s10_an_extension_timeout_during_cal_save_says_the_event_may_have_been_saved() {
     let r = Rig::new();

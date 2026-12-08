@@ -334,18 +334,19 @@ fn s07_no_core_file_changed_and_cargo_toml_and_lock_identical_to_step_5() {
 #[test]
 fn s07_lock_allowlist_is_exactly_the_approved_bump_and_can_fail() {
     use lock_allow::{Approved, CRATES_IO as REG};
-    let approved: [Approved; 3] = [
+    let approved: [Approved; 4] = [
         ("cookie", "0.18.1", "0.18.3", REG, "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"),
         ("url", "2.5.8", "2.5.9", REG, "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"),
         ("form_urlencoded", "1.2.2", "1.2.3", REG, "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"),
+        ("serde_json", "1.0.149", "1.0.157", REG, "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"),
     ];
     assert_eq!(lock_allow::APPROVED, approved, "allowlist pins names, versions, source and checksums");
     // (name, version, source, checksum, deps)
     type P<'a> = (&'a str, &'a str, &'a str, &'a str, &'a [&'a str]);
     let lock = |pk: &[P]| pk.iter().map(|(n, v, s, c, d)| format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nsource = \"{s}\"\nchecksum = \"{c}\"\ndependencies = {d:?}\n")).collect::<Vec<_>>().join("\n");
-    let [ck, ur, fu] = approved;
-    let base: [P; 4] = [("cookie", "0.18.1", REG, "a", &["x"]), ("url", "2.5.8", REG, "b", &["x"]), ("form_urlencoded", "1.2.2", REG, "c", &["x"]), ("serde", "1.0.0", REG, "d", &["x"])];
-    let bumped: [P; 4] = [("cookie", "0.18.3", REG, ck.4, &["x"]), ("url", "2.5.9", REG, ur.4, &["x"]), ("form_urlencoded", "1.2.3", REG, fu.4, &["x"]), ("serde", "1.0.0", REG, "d", &["x"])];
+    let [ck, ur, fu, sj] = approved;
+    let base: [P; 5] = [("cookie", "0.18.1", REG, "a", &["x"]), ("url", "2.5.8", REG, "b", &["x"]), ("form_urlencoded", "1.2.2", REG, "c", &["x"]), ("serde", "1.0.0", REG, "d", &["x"]), ("serde_json", "1.0.149", REG, "e", &["x"])];
+    let bumped: [P; 5] = [("cookie", "0.18.3", REG, ck.4, &["x"]), ("url", "2.5.9", REG, ur.4, &["x"]), ("form_urlencoded", "1.2.3", REG, fu.4, &["x"]), ("serde", "1.0.0", REG, "d", &["x"]), ("serde_json", "1.0.157", REG, sj.4, &["x"])];
     let run = |new: &[P]| lock_allow::diff_outside_approved_strict(&lock(&base), &lock(new));
     let nv = |n: &str, v: &str| (n.to_string(), v.to_string());
     assert_eq!(run(&bumped), (vec![], vec![]), "the approved bump alone passes");
@@ -363,7 +364,7 @@ fn s07_lock_allowlist_is_exactly_the_approved_bump_and_can_fail() {
     added.push(("evil", "0.1.0", REG, "e", &[]));
     assert_eq!(run(&added), (vec![], vec![nv("evil", "0.1.0")]), "an added package is reported");
     // a removed package, and a checksum-only change for a non-listed package
-    assert_eq!(run(&bumped[..3]).0, vec![nv("serde", "1.0.0")], "a removed package is reported");
+    assert_eq!(run(&bumped[..3]).0, vec![nv("serde", "1.0.0"), nv("serde_json", "1.0.149")], "removed packages are reported");
     let mut sum = bumped;
     sum[3] = ("serde", "1.0.0", REG, "tampered", &["x"]);
     assert_eq!(run(&sum).1, vec![nv("serde", "1.0.0")], "a checksum change for a non-listed package is reported");
@@ -385,6 +386,16 @@ fn s07_lock_allowlist_is_exactly_the_approved_bump_and_can_fail() {
     let mut wrong = bumped;
     wrong[2] = ("form_urlencoded", "1.2.3", REG, "tampered", &["x"]);
     assert_eq!(run(&wrong), (vec![nv("form_urlencoded", "1.2.2")], vec![nv("form_urlencoded", "1.2.3")]), "an approved version with the wrong checksum is reported");
+    // serde_json: any other target, a wrong checksum or a changed dependency list is reported
+    let mut sjo = bumped;
+    sjo[4] = ("serde_json", "1.0.158", REG, "e2", &["x"]);
+    assert_eq!(run(&sjo), (vec![nv("serde_json", "1.0.149")], vec![nv("serde_json", "1.0.158")]), "a different serde_json target is reported");
+    let mut sjs = bumped;
+    sjs[4] = ("serde_json", "1.0.157", REG, "tampered", &["x"]);
+    assert_eq!(run(&sjs), (vec![nv("serde_json", "1.0.149")], vec![nv("serde_json", "1.0.157")]), "serde_json with the wrong checksum is reported");
+    let mut sjd = bumped;
+    sjd[4] = ("serde_json", "1.0.157", REG, sj.4, &["x", "evil"]);
+    assert_eq!(run(&sjd), (vec![nv("serde_json", "1.0.149")], vec![nv("serde_json", "1.0.157")]), "serde_json with changed dependencies is reported");
     // top-level version / key set
     let (a, b) = (lock_allow::top_level("version = 4\n[[package]]\nname = \"a\"\n"), lock_allow::top_level("version = 3\n[[package]]\nname = \"a\"\n"));
     assert_ne!(a, b, "a top-level version change is detected");

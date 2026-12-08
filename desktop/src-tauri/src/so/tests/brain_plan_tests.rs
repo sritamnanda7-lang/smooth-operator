@@ -342,6 +342,14 @@ fn j9_calendar_title_date_time_minutes_guests_on_both_sides_of_each_limit() {
         bad_args(&cal(json!({"guests": [e]})));
     }
     bad_args(&cal(json!({"guests": "ann@example.com"})));
+    // Inc 5 review S4: the extension joins guests with "," in one URL key, so none of these may appear in the local part.
+    for e in ["a,b@example.com", ",a@example.com", "a;b@example.com", "a\"b@example.com", "a<b@example.com", "a>b@example.com", "<a@example.com>", "\"a\"@example.com", "a@b.com,c@d.com", "a@b.com;c@d.com"] {
+        bad_args(&cal(json!({"guests": [e]})));
+        bad_args(&cal(json!({"guests": ["ok@example.com", e]})));
+    }
+    for e in ["a.b+tag@example.com", "o'neil@example.com", "a_b-c@example.co.uk"] {
+        assert!(parse(&cal(json!({"guests": [e]}))).is_ok(), "{e}");
+    }
     // missing required fields
     bad_args(&one("calendar_new_event", json!({"title": "t", "date": "today"})));
     bad_args(&one("calendar_new_event", json!({"title": "t", "time": "10:00"})));

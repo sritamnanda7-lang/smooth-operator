@@ -11,10 +11,13 @@ pub type Approved = (&'static str, &'static str, &'static str, &'static str, &'s
 
 /// RUSTSEC-2026-0594 (cookie), RUSTSEC-2026-0592 (url); form_urlencoded rides along with url.
 /// Approved 2026-12-06 founder (audit fix): "Update the two libraries". Checksums from desktop/src-tauri/Cargo.lock.
-pub const APPROVED: [Approved; 3] = [
+/// serde_json 1.0.149 -> 1.0.157: RUSTSEC-2026-0659 / RUSTSEC-2026-0649 (CI audit fails without it), `cargo update -p serde_json`,
+/// orchestrator, 2026-12-08 (7a inc 5 fix round). Only version + checksum change; its dependency list is identical.
+pub const APPROVED: [Approved; 4] = [
     ("cookie", "0.18.1", "0.18.3", CRATES_IO, "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"),
     ("url", "2.5.8", "2.5.9", CRATES_IO, "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"),
     ("form_urlencoded", "1.2.2", "1.2.3", CRATES_IO, "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"),
+    ("serde_json", "1.0.149", "1.0.157", CRATES_IO, "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"),
 ];
 
 /// (name, version, source or "", checksum or "", sorted dependencies).

@@ -17,6 +17,8 @@ const WATCH = `https://www.youtube.com/watch?v=${ID}`;
 const DOCS_EDIT = "https://docs.google.com/document/d/abc_123-x/edit";
 const CAL = "https://calendar.google.com/calendar/render?action=TEMPLATE&text=Review&dates=20261116T093000Z/20261116T103000Z";
 const CAL_EDIT = "https://calendar.google.com/calendar/u/0/r/eventedit?text=Review";
+const PAGE = (config as any).PAGE_WAIT as number; // 15 s
+const SLACK = 1000; // a couple of polls and slow calls
 const ytCmd = (id = 1) => ({ id, op: "yt_play", url: YT, query: "Blinding Lights" });
 const docsCmd = (id = 1) => ({ id, op: "docs_open" });
 const calCmd = (id = 1) => ({ id, op: "cal_save", url: CAL });
@@ -370,6 +372,7 @@ describe("E7 docs_open", () => {
     const out = await r2.run(docsCmd(), 40_000);
     expect(out.r).toBe("timeout");
     expect(out.ms).toBeGreaterThanOrEqual(14_000);
+    expect(out.ms, "inc 5 fix S3: PAGE_WAIT from the open, not more").toBeLessThanOrEqual(PAGE + SLACK);
     expect(r2.sim.count("tabs.create"), "never re-created inside the extension").toBe(1);
     expect(r2.sim.count("scripting.executeScript")).toBe(0);
   });
@@ -476,14 +479,15 @@ describe("E2 cal_save: one Save, only on the editor, then saved", () => {
     const out = await r.run(r.cmd(), 60_000);
     expect(out.r).toBe("timeout");
     expect(r.log.save).toBe(0);
-    expect(out.ms).toBeLessThanOrEqual(30_000);
+    expect(out.ms, "inc 5 fix S3: one pre-Save deadline, PAGE_WAIT from the open").toBeLessThanOrEqual(PAGE + SLACK);
+    expect(out.ms).toBeGreaterThanOrEqual(PAGE - 1000);
   });
   it("DOM drift (no Save button at all): timeout, nothing clicked", async () => {
     const r = calRig();
     r.sim.script.calClick = () => ({ s: "none" });
     const out = await r.run(r.cmd(), 60_000);
     expect(out.r).toBe("timeout");
-    expect(out.ms).toBeLessThanOrEqual(30_000);
+    expect(out.ms, "inc 5 fix S3").toBeLessThanOrEqual(PAGE + SLACK);
   });
   it("a sign-in page (URL unreadable): needs_login and calClick is never injected", async () => {
     const r = calRig();
@@ -696,8 +700,8 @@ describe("E3 docs_open waits for docsReady", () => {
     r.sim.script.docsReady = () => false;
     const out = await r.run(docsCmd(), 80_000);
     expect(out.r).toBe("timeout");
-    expect(out.ms).toBeGreaterThanOrEqual(10_000);
-    expect(out.ms).toBeLessThanOrEqual(45_000);
+    expect(out.ms).toBeGreaterThanOrEqual(PAGE - 1000);
+    expect(out.ms, "inc 5 fix S3: ready is measured inside the same PAGE_WAIT from the open").toBeLessThanOrEqual(PAGE + SLACK);
     expect(r.sim.count("tabs.create"), "never created twice").toBe(1);
   });
   it("a page function that answers something that is not true (undefined, 'true', 1) is not ready", async () => {
@@ -1017,5 +1021,250 @@ describe("E12 no console output", () => {
     r3.sim.getFails = true;
     await r3.run(calCmd(3), 30_000);
     for (const s of spies) expect(s).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Inc 5 FIX ROUND (review draft/step-7a-review-inc5.md; decisions in the plan's Decisions log, 2026-12-08).
+// S1 cancel / JOB_MAX while the Save injection is in flight; S2 browser errors after the Save click are `timeout`;
+// S3 one pre-Save deadline (PAGE_WAIT from the open) and Docs ready inside the same PAGE_WAIT.
+// ---------------------------------------------------------------------------------------------------------------
+/** The first Save injection takes `ms` to settle (the click, if any, lands when it settles). */
+function slowSave(r: ReturnType<typeof calRig>, ms: number) {
+  r.sim.delay = (api, fn) => (api === "scripting.executeScript" && fn === "calClick" && r.log.saveAt < 0 ? ms : 0);
+}
+async function inFlight(r: ReturnType<typeof calRig>) {
+  for (let i = 0; i < 100 && r.sim.scripts("calClick").length < 1; i++) await r.time.advance(50);
+  expect(r.sim.scripts("calClick").length, "the Save injection is in flight").toBe(1);
+}
+const shortJobMax = async (ms: number) => {
+  vi.resetModules();
+  vi.doMock("../../../chrome-extension/lib/config.js", async (orig) => ({ ...(await orig<object>()), JOB_MAX: ms }));
+  const { makeTasks: mk } = await import("../../../chrome-extension/lib/tasks.js");
+  return mk as typeof makeTasks;
+};
+const unmock = () => {
+  vi.doUnmock("../../../chrome-extension/lib/config.js");
+  vi.resetModules();
+};
+
+describe("inc 5 fix S1: cancel or JOB_MAX while the Save injection is in flight", () => {
+  it("cancel / cancelAll while the click is on its way: Save lands, with guests Send is clicked exactly once, result saved", async () => {
+    for (const how of ["cancel", "cancelAll"] as const) {
+      for (const guests of [true, false]) {
+        const r = calRig({ guests });
+        slowSave(r, 3000);
+        const j = r.start(r.cmd(4));
+        await inFlight(r);
+        expect(r.log.save, "not clicked yet").toBe(0);
+        if (how === "cancel") r.tasks.cancel(4);
+        else r.tasks.cancelAll();
+        await r.time.advance(20_000);
+        await j.p;
+        const tag = `${how} guests=${guests}`;
+        expect(j.box.out?.r, tag).toBe("saved");
+        expect(r.log.save, tag).toBe(1);
+        expect(r.log.send, `${tag}: the invitations must not be left unsent`).toBe(guests ? 1 : 0);
+        expect(j.box.out!.ms, tag).toBeLessThanOrEqual(PAGE + 12_000 + SLACK);
+      }
+    }
+  });
+  it("JOB_MAX firing while the click is on its way: same (saved, one Save, one Send with guests)", async () => {
+    try {
+      const mk = await shortJobMax(2500);
+      for (const guests of [true, false]) {
+        const r = calRig({ guests, mk });
+        slowSave(r, 3000); // open ends ~1.2 s, injection settles ~4.3 s: after the (shortened) limit
+        const out = await r.run(r.cmd(), 40_000);
+        expect(r.log.saveAt, "the click landed after the job limit").toBeGreaterThan(2500);
+        expect(out.r, `guests=${guests}`).toBe("saved");
+        expect(r.log.save).toBe(1);
+        expect(r.log.send).toBe(guests ? 1 : 0);
+      }
+    } finally {
+      unmock();
+    }
+  });
+  it("cancel while a Save injection that will answer disabled / none is in flight: cancelled, no click afterwards, no further injection", async () => {
+    for (const first of ["disabled", "none"]) {
+      const r = calRig();
+      let n = 0;
+      let clicks = 0;
+      r.sim.script.calClick = () => (++n === 1 ? { s: first } : (clicks++, { s: "clicked" }));
+      r.sim.delay = (api, fn) => (api === "scripting.executeScript" && fn === "calClick" && n === 0 ? 2500 : 0);
+      const j = r.start(r.cmd(4));
+      await inFlight(r);
+      r.tasks.cancel(4);
+      await r.time.advance(20_000);
+      await j.p;
+      expect(j.box.out?.r, first).toBe("cancelled");
+      expect(clicks, `${first}: nothing is clicked after the cancel`).toBe(0);
+      expect(n, `${first}: no new injection after the cancel`).toBe(1);
+    }
+  });
+  it("JOB_MAX while a disabled / none Save injection is in flight: timeout, no click afterwards, no further injection", async () => {
+    try {
+      const mk = await shortJobMax(2500);
+      for (const first of ["disabled", "none"]) {
+        const r = calRig({ mk });
+        let n = 0;
+        let clicks = 0;
+        r.sim.script.calClick = () => (++n === 1 ? { s: first } : (clicks++, { s: "clicked" }));
+        r.sim.delay = (api, fn) => (api === "scripting.executeScript" && fn === "calClick" && n === 0 ? 3000 : 0);
+        const out = await r.run(r.cmd(), 40_000);
+        expect(out.r, first).toBe("timeout");
+        expect(clicks, first).toBe(0);
+        expect(n, first).toBe(1);
+      }
+    } finally {
+      unmock();
+    }
+  });
+  it("a cancel that arrives before the injection starts (still opening) is still cancelled with no injection", async () => {
+    const r = calRig({ guests: true });
+    const j = r.start(r.cmd(4));
+    await r.time.advance(300);
+    r.tasks.cancel(4);
+    await r.time.advance(20_000);
+    await j.p;
+    expect(j.box.out?.r).toBe("cancelled");
+    expect(r.log.save).toBe(0);
+  });
+});
+
+describe("inc 5 fix S2: a browser error after the Save click is timeout, never error", () => {
+  const LIMIT = SAVE_WAIT + 2000;
+  /** After the Save click lands, `after()` breaks the browser. */
+  function breakAfterSave(r: ReturnType<typeof calRig>, after: () => void, sendThrows = false) {
+    const base = r.sim.script.calClick;
+    r.sim.script.calClick = (c) => {
+      if (sendThrows && (c.args as unknown[])[1] === "send") throw new Error("boom: Secret Title https://evil.example");
+      const v = base(c);
+      if (r.log.save === 1) after();
+      return v;
+    };
+  }
+  it("no guests: tabs.get rejects after the click: timeout", async () => {
+    const r = calRig({ saveLeaves: false });
+    breakAfterSave(r, () => (r.sim.getFails = true));
+    const out = await r.run(r.cmd(), 80_000);
+    expect(out.r).toBe("timeout");
+    expect(r.log.save).toBe(1);
+    expect(out.ms - r.log.saveAt).toBeLessThanOrEqual(LIMIT);
+  });
+  it("with guests: tabs.get rejects right after the Save click: timeout, Save clicked once", async () => {
+    const r = calRig({ guests: true });
+    breakAfterSave(r, () => (r.sim.getFails = true));
+    const out = await r.run(r.cmd(), 80_000);
+    expect(out.r).toBe("timeout");
+    expect(r.log.save).toBe(1);
+    expect(out.ms - r.log.saveAt).toBeLessThanOrEqual(LIMIT);
+  });
+  it("with guests: the Send injection rejects: timeout (not error), Save clicked once", async () => {
+    const r = calRig({ guests: true });
+    breakAfterSave(r, () => {}, true);
+    const out = await r.run(r.cmd(), 80_000);
+    expect(out.r).toBe("timeout");
+    expect(r.log.save).toBe(1);
+    expect(out.ms - r.log.saveAt).toBeLessThanOrEqual(LIMIT);
+    expect(JSON.stringify(out)).not.toMatch(/Secret|evil|boom/);
+  });
+  it("with guests: tabs.get rejects after Send was clicked: timeout, Send clicked once", async () => {
+    const r = calRig({ guests: true, sendLeaves: false });
+    const base = r.sim.script.calClick;
+    r.sim.script.calClick = (c) => {
+      const v = base(c);
+      if (r.log.send === 1) r.sim.getFails = true;
+      return v;
+    };
+    const out = await r.run(r.cmd(), 80_000);
+    expect(out.r).toBe("timeout");
+    expect(r.log.send).toBe(1);
+    expect(out.ms - r.log.saveAt).toBeLessThanOrEqual(LIMIT);
+  });
+  it("before the Save click a broken browser is still error (unchanged)", async () => {
+    const r = calRig({ guests: true });
+    r.sim.getFails = true;
+    expect((await r.run(r.cmd(), 40_000)).r).toBe("error");
+    expect(r.log.save).toBe(0);
+  });
+});
+
+describe("inc 5 fix S3: one pre-Save deadline (PAGE_WAIT from the open), worst case under the app's waits", () => {
+  it("PAGE_WAIT is 15 s", () => {
+    expect(PAGE).toBe(15_000);
+  });
+  it("the editor URL shows at 12 s and Save never enables: the deadline is still 15 s from the open (not 12 + 15)", async () => {
+    const r = calRig({ enabledAt: 1e9 });
+    r.sim.nav = (u) => ({ delay: 12_000, url: u === CAL ? CAL_EDIT : u });
+    const out = await r.run(r.cmd(), 80_000);
+    expect(out.r).toBe("timeout");
+    expect(out.ms).toBeGreaterThanOrEqual(PAGE - 1000);
+    expect(out.ms).toBeLessThanOrEqual(PAGE + SLACK);
+    expect(r.log.save).toBe(0);
+  });
+  it("the editor URL never shows: timeout at 15 s from the open", async () => {
+    const r = calRig();
+    r.sim.nav = () => ({ delay: 400, url: CAL_SAVED });
+    const out = await r.run(r.cmd(), 80_000);
+    expect(out.r).toBe("timeout");
+    expect(out.ms).toBeGreaterThanOrEqual(PAGE - 1000);
+    expect(out.ms).toBeLessThanOrEqual(PAGE + SLACK);
+  });
+  it("a slow editor (URL at 14 s) with Save enabled at once, and a Save enabled at 14 s: both still saved", async () => {
+    const r = calRig();
+    r.sim.nav = (u) => ({ delay: 14_000, url: u === CAL ? CAL_EDIT : u });
+    expect((await r.run(r.cmd(), 80_000)).r).toBe("saved");
+    const r2 = calRig({ enabledAt: 14_000 });
+    expect((await r2.run(r2.cmd(), 80_000)).r).toBe("saved");
+    expect(r2.log.save).toBe(1);
+  });
+  it("an editor URL after the 15 s: timeout, nothing clicked", async () => {
+    const r = calRig();
+    r.sim.nav = (u) => ({ delay: 17_000, url: u === CAL ? CAL_EDIT : u });
+    const out = await r.run(r.cmd(), 80_000);
+    expect(out.r).toBe("timeout");
+    expect(out.ms).toBeLessThanOrEqual(PAGE + SLACK);
+    expect(r.log.save).toBe(0);
+  });
+  it("worst case overall: Save clicked at ~14 s, dialog never shows: timeout by 15 + 12 s (+ slack), below the app's 32 s cal_wait", async () => {
+    const r = calRig({ guests: true, dialogAfter: 1e9, enabledAt: 14_000 });
+    const out = await r.run(r.cmd(), 80_000);
+    expect(out.r).toBe("timeout");
+    expect(r.log.save).toBe(1);
+    expect(out.ms).toBeLessThanOrEqual(PAGE + SAVE_WAIT + 2000 + SLACK);
+    expect(out.ms).toBeLessThan(32_000);
+  });
+  it("worst case with slow browser calls (2 s each) before the click: still done by 27 s + slack", async () => {
+    const r = calRig({ guests: true, dialogAfter: 1e9 });
+    r.sim.delay = (api) => (api === "tabs.get" || api === "scripting.executeScript" ? 2000 : 0);
+    const out = await r.run(r.cmd(), 120_000);
+    expect(["timeout", "saved"]).toContain(out.r);
+    expect(out.ms, "overall worst case < Rust cal_wait 32 s").toBeLessThan(32_000);
+  });
+  it("docs_open: the editor URL at 12 s and a doc that is never ready: timeout by 15 s from the open (not 27 s)", async () => {
+    const r = rig();
+    r.sim.nav = () => ({ delay: 12_000, url: "https://docs.google.com/document/d/abc_123-x/edit?tab=t.0" });
+    r.sim.script.docsReady = () => false;
+    const out = await r.run(docsCmd(), 80_000);
+    expect(out.r).toBe("timeout");
+    expect(out.ms).toBeGreaterThanOrEqual(PAGE - 1000);
+    expect(out.ms, "below the app's 20 s page_wait").toBeLessThanOrEqual(PAGE + SLACK);
+  });
+  it("docs_open: ready at 14 s from the open (URL at 12 s, or at 1 s): editor_open; slow calls never push it past 15 s + slack", async () => {
+    for (const urlAt of [800, 12_000]) {
+      const r = rig();
+      r.sim.nav = () => ({ delay: urlAt, url: "https://docs.google.com/document/d/abc_123-x/edit?tab=t.0" });
+      r.sim.script.docsReady = ({ now }) => now >= 14_000;
+      const out = await r.run(docsCmd(), 80_000);
+      expect(out.r, `urlAt=${urlAt}`).toBe("editor_open");
+    }
+    const r2 = rig();
+    r2.sim.nav = () => ({ delay: 800, url: "https://docs.google.com/document/d/abc_123-x/edit?tab=t.0" });
+    r2.sim.script.docsReady = () => false;
+    r2.sim.delay = (api) => (api === "scripting.executeScript" || api === "tabs.get" ? 1500 : 0);
+    const out = await r2.run(docsCmd(), 80_000);
+    expect(out.r).toBe("timeout");
+    expect(out.ms).toBeLessThanOrEqual(PAGE + 3000);
   });
 });

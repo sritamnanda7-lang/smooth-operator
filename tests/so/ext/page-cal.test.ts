@@ -40,7 +40,6 @@ const calClick = () => rebuilt("calClick");
 const docsReady = () => rebuilt("docsReady");
 
 beforeEach(() => {
-  // (happy-dom prints "Failed to load iframe page about:blank" on stderr for each <iframe> below; harmless, the tests pass)
   setCal("");
 });
 afterEach(() => {
@@ -164,6 +163,98 @@ describe("E2 calClick: the invitation dialog", () => {
   });
 });
 
+// ---------------------------------------------------------------- inc 5 fix round
+const setCalAt = (url: string, html: string) => {
+  (window as any).happyDOM.setURL(url);
+  document.body.innerHTML = html;
+};
+
+describe("inc 5 nit 3: calClick answers none unless the page is calendar.google.com ... /r/eventedit", () => {
+  const WRONG = [
+    "https://example.com/calendar/u/0/r/eventedit?text=x",
+    "https://calendar.google.com.evil.example/calendar/u/0/r/eventedit",
+    "https://evilcalendar.google.com/calendar/u/0/r/eventedit",
+    "https://docs.google.com/calendar/u/0/r/eventedit",
+    "https://calendar.google.com/calendar/u/0/r",
+    "https://calendar.google.com/calendar/u/0/r/week",
+    "https://calendar.google.com/calendar/render?action=TEMPLATE&text=x",
+    "https://calendar.google.com/",
+    "https://example.com/?next=https://calendar.google.com/calendar/u/0/r/eventedit",
+  ];
+  it("save and send: none and no click on every wrong host or path", () => {
+    for (const url of WRONG) for (const w of ["save", "send"]) {
+      setCalAt(url, SAVE + INVITE());
+      const clicked = watchClicks();
+      expect(calClick()(SEL, w), `${w} on ${url}`).toEqual({ s: "none" });
+      expect(clicked, `${w} on ${url}`).toEqual([]);
+      vi.restoreAllMocks();
+    }
+  });
+  it("the editor on calendar.google.com (any /u/N, with an event id or query) still works", () => {
+    for (const url of ["https://calendar.google.com/calendar/u/0/r/eventedit", "https://calendar.google.com/calendar/u/2/r/eventedit/abc123?x=1", "https://calendar.google.com/calendar/r/eventedit?text=Review"]) {
+      setCalAt(url, SAVE + INVITE());
+      let clicked = watchClicks();
+      expect(calClick()(SEL, "save"), url).toEqual({ s: "clicked" });
+      expect(clicked).toEqual(["Save"]);
+      vi.restoreAllMocks();
+      clicked = watchClicks();
+      expect(calClick()(SEL, "send"), url).toEqual({ s: "clicked" });
+      expect(clicked).toEqual(["Send"]);
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+describe("inc 5 nit 4: hidden by visibility:hidden or an aria-hidden ancestor is not visible", () => {
+  it("Save with visibility:hidden, or inside aria-hidden=true: none, no click; aria-hidden=false is fine", () => {
+    for (const html of [
+      `<button id="xSaveBu" aria-label="Save" style="visibility:hidden">Save</button>`,
+      `<div aria-hidden="true"><button id="xSaveBu" aria-label="Save">Save</button></div>`,
+      `<div aria-hidden="true"><div><button id="xSaveBu" aria-label="Save">Save</button></div></div>`,
+      `<button id="xSaveBu" aria-label="Save" aria-hidden="true">Save</button>`,
+    ]) {
+      setCal(html);
+      const clicked = watchClicks();
+      expect(calClick()(SEL, "save"), html).toEqual({ s: "none" });
+      expect(clicked, html).toEqual([]);
+      vi.restoreAllMocks();
+    }
+    setCal(`<div aria-hidden="false"><button id="xSaveBu" aria-label="Save">Save</button></div>`);
+    const clicked = watchClicks();
+    expect(calClick()(SEL, "save")).toEqual({ s: "clicked" });
+    expect(clicked).toEqual(["Save"]);
+  });
+  it("a hidden Save does not hide a visible one: the visible duplicate is clicked", () => {
+    setCal(`<button aria-label="Save" style="visibility:hidden">Save</button><div aria-hidden="true"><button aria-label="Save">Save</button></div><button aria-label="Save" id="visible">Save</button>`);
+    const clicked = watchClicks();
+    expect(calClick()(SEL, "save")).toEqual({ s: "clicked" });
+    expect(clicked).toEqual(["Save"]);
+  });
+  it("the invitation dialog (or its Send button) hidden that way: none, no click", () => {
+    const hiddenSend = INVITE().replace(`<button jsname="deA65">`, `<button jsname="deA65" style="visibility:hidden">`);
+    const ariaSend = INVITE().replace(`<button jsname="deA65">`, `<button jsname="deA65" aria-hidden="true">`);
+    for (const html of [
+      SAVE + INVITE("", `style="visibility:hidden"`),
+      SAVE + INVITE("", `aria-hidden="true"`),
+      SAVE + `<div aria-hidden="true">${INVITE()}</div>`,
+      SAVE + hiddenSend,
+      SAVE + ariaSend,
+    ]) {
+      setCal(html);
+      const clicked = watchClicks();
+      expect(calClick()(SEL, "send"), html).toEqual({ s: "none" });
+      expect(clicked, html).toEqual([]);
+      vi.restoreAllMocks();
+    }
+  });
+  it("a hidden dialog next to a visible one: the visible one's Send is clicked", () => {
+    setCal(SAVE + INVITE("", `aria-hidden="true"`) + INVITE());
+    const clicked = watchClicks();
+    expect(calClick()(SEL, "send")).toEqual({ s: "clicked" });
+    expect(clicked).toEqual(["Send"]);
+  });
+});
+
 describe("E2/E5 calClick is safe on a hostile page", () => {
   it("a click() that throws gives none, never throws, and never answers clicked", () => {
     setCal(SAVE);
@@ -217,8 +308,8 @@ function docsDom(o: { editor?: boolean; frame?: boolean; cursor?: boolean; activ
   const { editor = true, frame = true, cursor = true, active = "frame" } = o;
   (window as any).happyDOM.setURL("https://docs.google.com/document/d/abc_123-x/edit?tab=t.0");
   document.body.innerHTML = `${editor ? `<div id="docs-editor"><div class="kix-appview-editor"><div class="kix-page"></div></div></div>` : `<div id="docs-editor"></div>`}${
-    frame ? `<iframe class="docs-texteventtarget-iframe" tabindex="0"></iframe>` : ""
-  }<iframe class="something-else"></iframe>${cursor ? `<div class="kix-cursor"></div>` : ""}`;
+    frame ? `<iframe class="docs-texteventtarget-iframe" srcdoc="" tabindex="0"></iframe>` : ""
+  }<iframe class="something-else" srcdoc=""></iframe>${cursor ? `<div class="kix-cursor"></div>` : ""}`;
   const pick = { frame: "iframe.docs-texteventtarget-iframe", "other-frame": "iframe.something-else", editor: ".kix-appview-editor", body: "" }[active];
   const el = pick ? (document.querySelector(pick) as HTMLElement | null) : document.body;
   Object.defineProperty(document, "activeElement", { configurable: true, get: () => el ?? document.body });
