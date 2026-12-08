@@ -1268,3 +1268,51 @@ describe("inc 5 fix S3: one pre-Save deadline (PAGE_WAIT from the open), worst c
     expect(out.ms).toBeLessThanOrEqual(PAGE + 3000);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// 7a inc 5 second fix round, SF1: the pre-Save deadline is strict and the post-Save deadline starts at the injection.
+// ---------------------------------------------------------------------------------------------------------------
+describe("inc 5 SF1: strict pre-Save deadline, post-Save deadline measured from the Save injection start", () => {
+  it("tabs.get shows the editor URL only after the 15 s deadline: timeout and zero calClick injections", async () => {
+    const r = calRig();
+    r.sim.nav = (u) => ({ delay: 15_500, url: u === CAL ? CAL_EDIT : u });
+    // The first poll's tabs.get is slow: it settles at ~16 s, already past the deadline, and sees the editor.
+    r.sim.delay = (api) => (api === "tabs.get" && r.time.now() < 1000 ? 16_000 : 0);
+    const out = await r.run(r.cmd(), 80_000);
+    expect(out.r).toBe("timeout");
+    expect(r.sim.scripts("calClick").length, "no Save injection after the deadline").toBe(0);
+    expect(r.log.save).toBe(0);
+  });
+  it("the Save injection settles clicked after ~11 s, guests, no dialog: ends by injection start + CAL_SAVE_WAIT + 2 s, under 32 s from the open", async () => {
+    const r = calRig({ guests: true, dialogAfter: 1e9 });
+    let start = -1;
+    r.sim.delay = (api, fn) => {
+      if (api === "scripting.executeScript" && fn === "calClick" && start < 0) {
+        start = r.time.now();
+        return 11_000;
+      }
+      return 0;
+    };
+    const out = await r.run(r.cmd(), 80_000);
+    expect(start, "the Save injection started").toBeGreaterThanOrEqual(0);
+    expect(r.log.save).toBe(1);
+    expect(out.r).toBe("timeout");
+    expect(out.ms, "deadline from the injection start, not from its return").toBeLessThanOrEqual(start + SAVE_WAIT + 2000 + SLACK);
+    expect(out.ms).toBeLessThan(32_000);
+  });
+  it("a Save injection that never settles plus a cancel: cancelled within 12 s of the injection, no second injection", async () => {
+    const r = calRig({ guests: true });
+    r.sim.hang.add("calClick");
+    const j = r.start(r.cmd(4));
+    await inFlight(r);
+    const start = r.time.now();
+    await r.time.advance(2000);
+    r.tasks.cancel(4);
+    await r.time.advance(20_000);
+    await j.p;
+    expect(j.box.out?.r).toBe("cancelled");
+    expect(j.box.out!.ms).toBeLessThanOrEqual(start + SAVE_WAIT + 2000 + SLACK);
+    expect(r.sim.scripts("calClick").length, "no second injection").toBe(1);
+    expect(r.log.save).toBe(0);
+  });
+});
