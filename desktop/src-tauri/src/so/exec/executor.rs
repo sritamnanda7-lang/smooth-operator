@@ -129,7 +129,7 @@ fn valid(cmd: &Command, r: ResultCode) -> bool {
         Command::YtPlay { .. } => matches!(r, Playing | Ad | Paused | NoVideo | NeedsLogin | Consent | NoAccess | Timeout | BadCmd | Busy | Unsafe | Cancelled | Error),
         Command::CalSave { .. } => matches!(r, Saved | NeedsLogin | NoAccess | Timeout | BadCmd | Busy | Unsafe | Cancelled | Error),
         Command::DocsCheck => matches!(r, EditorOpen | NotFront | NeedsLogin | NoAccess | Timeout | BadCmd | Busy | Unsafe | Cancelled | Error),
-        Command::DocsOpen | Command::CalOpen { .. } => matches!(r, EditorOpen | NeedsLogin | NoAccess | Timeout | BadCmd | Busy | Unsafe | Cancelled | Error),
+        Command::DocsOpen => matches!(r, EditorOpen | NeedsLogin | NoAccess | Timeout | BadCmd | Busy | Unsafe | Cancelled | Error),
     }
 }
 

@@ -9,6 +9,8 @@ const DATES = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z\/(\d{4})(\d{2})(\d{
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
 const CONTROL = /[\u0000-\u001f\u007f]/;
+const BLANK = /[\s\u0000-\u001f\u007f-\u009f]/;
+const LABEL = /^[A-Za-z0-9-]{1,63}$/;
 
 /** Length in code points (an emoji is 1, like Rust chars().count(); JS .length would say 2). */
 export function cpLen(s) {
@@ -40,10 +42,20 @@ const ms = (m, o) => Date.UTC(+m[o], +m[o + 1] - 1, +m[o + 2], +m[o + 3], +m[o +
 // A real calendar moment: Date.UTC rolls month 13 over, so read it back.
 const real = (m, o) => new Date(ms(m, o)).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z") === `${m[o]}${m[o + 1]}${m[o + 2]}T${m[o + 3]}${m[o + 4]}${m[o + 5]}Z`;
 
+/** Same rules as the app's email_ok: at most 254 characters, no blanks, one @, local part 1..64, domain of 2+ labels. */
+function emailOk(a) {
+  if (cpLen(a) > 254 || BLANK.test(a)) return false;
+  const p = a.split("@");
+  return p.length === 2 && cpLen(p[0]) >= 1 && cpLen(p[0]) <= 64 && p[1].split(".").length >= 2 && p[1].split(".").every((l) => LABEL.test(l));
+}
+/** 1..10 comma-joined addresses. */
+const goodGuests = (v) => v.split(",").length <= 10 && v.split(",").every(emailOk);
+
 export function checkCalUrl(s, nowMs) {
   const e = entries(s, CAL_PREFIX);
-  if (e === null || e.length !== 3 || !s.startsWith(`${CAL_PREFIX}action=TEMPLATE&text=`)) return false; // the fixed word spelled plainly
+  if (e === null || (e.length !== 3 && e.length !== 4) || !s.startsWith(`${CAL_PREFIX}action=TEMPLATE&text=`)) return false; // the fixed word spelled plainly
   if (e[0][0] !== "action" || e[0][1] !== "TEMPLATE" || e[1][0] !== "text" || e[2][0] !== "dates") return false;
+  if (e.length === 4 && (e[3][0] !== "add" || !goodGuests(e[3][1]))) return false; // guests: `add`, last, once
   if (!goodText(e[1][1], 100)) return false;
   const m = DATES.exec(e[2][1]);
   if (!m || !real(m, 1) || !real(m, 7)) return false;
@@ -63,9 +75,9 @@ export function parseCmd(obj, nowMs) {
   const id = Number.isInteger(obj.id) && obj.id >= 1 && obj.id <= MAX_ID ? obj.id : undefined;
   const no = { ok: false, id };
   if (id === undefined || obj.t !== "cmd" || obj.v !== 1) return no;
-  if (obj.op === "docs_open") return sameKeys(obj, ["t", "v", "id", "op"]) ? { ok: true, cmd: { id, op: "docs_open" } } : no;
+  if (obj.op === "docs_open" || obj.op === "docs_check") return sameKeys(obj, ["t", "v", "id", "op"]) ? { ok: true, cmd: { id, op: obj.op } } : no;
   if (!sameKeys(obj, ["t", "v", "id", "op", "url"])) return no;
   if (obj.op === "yt_play" && checkYtUrl(obj.url)) return { ok: true, cmd: { id, op: "yt_play", url: obj.url, query: new URL(obj.url).searchParams.get("search_query") } };
-  if (obj.op === "cal_open" && checkCalUrl(obj.url, nowMs)) return { ok: true, cmd: { id, op: "cal_open", url: obj.url } };
+  if (obj.op === "cal_save" && checkCalUrl(obj.url, nowMs)) return { ok: true, cmd: { id, op: "cal_save", url: obj.url } };
   return no;
 }

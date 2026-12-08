@@ -57,8 +57,6 @@ pub enum ResultCode {
 pub enum Command {
     YtPlay { url: String },
     DocsOpen,
-    /// Step 6 only: retired by 7a (replaced by `CalSave`).
-    CalOpen { url: String },
     /// 7a: open the frozen editor URL, click Save (and Send when there are guests).
     CalSave { url: String },
     /// 7a: read-only check that the new Doc is the front tab.
@@ -75,7 +73,6 @@ pub fn cmd_json(id: u32, c: &Command) -> String {
     match c {
         Command::YtPlay { url } => json!({"t":"cmd","v":v,"id":id,"op":"yt_play","url":url}),
         Command::DocsOpen => json!({"t":"cmd","v":v,"id":id,"op":"docs_open"}),
-        Command::CalOpen { url } => json!({"t":"cmd","v":v,"id":id,"op":"cal_open","url":url}),
         Command::CalSave { url } => json!({"t":"cmd","v":v,"id":id,"op":"cal_save","url":url}),
         Command::DocsCheck => json!({"t":"cmd","v":v,"id":id,"op":"docs_check"}),
     }
@@ -88,7 +85,7 @@ pub fn cancel_json(id: u32) -> String {
 }
 
 impl ResultCode {
-    /// Exactly the 14 fixed names; anything else (also other case) is refused.
+    /// Exactly the 16 fixed names; anything else (also other case) is refused.
     fn from_name(s: &str) -> Option<Self> {
         Some(match s {
             "playing" => Self::Playing,
@@ -105,15 +102,12 @@ impl ResultCode {
             "unsafe" => Self::Unsafe,
             "cancelled" => Self::Cancelled,
             "error" => Self::Error,
+            "saved" => Self::Saved,
+            "not_front" => Self::NotFront,
             _ => return None,
         })
     }
 }
-
-// 7a inc 5 parses "saved" / "not_front" (test L2 first); until then keep them referenced.
-const _: () = {
-    let _ = [ResultCode::Saved, ResultCode::NotFront];
-};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BadMsg {

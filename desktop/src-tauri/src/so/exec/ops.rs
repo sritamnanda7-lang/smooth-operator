@@ -71,6 +71,11 @@ pub fn cal_url(title: &str, date: &str, time: &str, minutes: Option<u16>, wall: 
     with_params(CAL_BASE, &[("action", "TEMPLATE"), ("text", title), ("dates", &cal_dates(start, end))]).ok_or(Res::Failed)
 }
 
+// `cal_url` is read by tests only now (`cal_frozen` builds the shipped URL); this reference keeps it compiled without an allow.
+const _: () = {
+    let _ = cal_url;
+};
+
 /// Most guests an event may carry (the extension refuses more).
 pub(crate) const MAX_GUESTS: usize = 10;
 
@@ -131,13 +136,10 @@ fn resolve_date(date: &str, now: NaiveDateTime, time: NaiveTime) -> Option<Naive
     }
 }
 
-pub fn command_for(op: OpKind, a: &Action, wall: &dyn WallClock) -> Result<Command, Res> {
+pub fn command_for(op: OpKind, a: &Action, _wall: &dyn WallClock) -> Result<Command, Res> {
     match (op, a) {
         (OpKind::YoutubePlay, Action::YoutubePlay { query }) => Ok(Command::YtPlay { url: yt_url(query) }),
         (OpKind::DocsOpen, Action::DocsNew { .. }) => Ok(Command::DocsOpen),
-        (OpKind::CalendarOpen, Action::CalendarNewEvent { title, date, time, minutes, .. }) => {
-            cal_url(title, date, time, *minutes, wall).map(|url| Command::CalOpen { url })
-        }
         _ => Err(Res::Failed),
     }
 }

@@ -15,9 +15,6 @@ pub enum OpKind {
     DocsDraft,
     DocsOpen,
     DocsPaste,
-    /// Step 6 only: no action lists it any more (`ops_of`); removed together with `Command::CalOpen`
-    /// when the extension drops `cal_open` (7a increment 5).
-    CalendarOpen,
     CalendarSave,
     OpenUrl,
     WebSearch,
@@ -37,7 +34,6 @@ pub fn op_risk(op: OpKind, a: &Action) -> Risk {
         | OpKind::MediaKey
         | OpKind::YoutubePlay
         | OpKind::DocsDraft
-        | OpKind::CalendarOpen
         | OpKind::OpenUrl
         | OpKind::WebSearch => Risk::Safe,
     }
@@ -52,7 +48,6 @@ pub fn op_code(op: OpKind) -> u8 {
         OpKind::YoutubePlay => 4,
         OpKind::DocsOpen => 5,
         OpKind::DocsPaste => 6,
-        OpKind::CalendarOpen => 7,
         OpKind::CalendarSave => 8,
         OpKind::OpenUrl => 9,
         OpKind::WebSearch => 10,
@@ -70,11 +65,6 @@ pub fn risk_of(a: &Action) -> Risk {
     };
     ops_of(a).iter().map(|op| op_risk(*op, a)).fold(Risk::Safe, |top, r| if rank(r) > rank(top) { r } else { top })
 }
-
-// `CalendarOpen` is only matched in shipped code, never built; this reference keeps it compiled without an allow.
-const _: () = {
-    let _ = OpKind::CalendarOpen;
-};
 
 /// What the executor does with a risk: run it, park it for approval, or hand it back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

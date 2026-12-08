@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: FSL-1.1-MIT
-// Runs one page job at a time (yt_play, docs_open, cal_open) and answers with a result code from R.
+// Runs one page job at a time (yt_play, docs_open, docs_check, cal_save) and answers with a result code from R.
 // Only fixed words and numbers leave this file: never a URL, title or page text. Every browser call is
 // raced against the cancel signal, so cancel() ends a job at once even if the browser call never settles.
-import { ACTIVE_TAB, AD_WAIT, EMPTY_WAIT, CAL_EDIT_RE, DOCS_EDIT_RE, DOCS_URL, LOGIN_CHECKS, PAGE_POLL, PAGE_WAIT, PLAYER_POLL, PLAY_WAIT, RESULTS_WAIT, JOB_MAX, JOB_TICK, SCAN_POLL, TRY_PLAY, VIDEO_ID_RE, WATCH_WAIT } from "./config.js";
-import { SEL, ytPlay, ytPlayer, ytScan } from "./page.js";
+import { ACTIVE_TAB, AD_WAIT, CAL_SAVE_WAIT, DOCS_READY, EMPTY_WAIT, CAL_EDIT_RE, DOCS_EDIT_RE, DOCS_URL, LOGIN_CHECKS, PAGE_POLL, PAGE_WAIT, PLAYER_POLL, PLAY_WAIT, RESULTS_WAIT, JOB_MAX, SCAN_POLL, TRY_PLAY, VIDEO_ID_RE, WATCH_WAIT } from "./config.js";
+import { SEL, calClick, docsReady, ytPlay, ytPlayer, ytScan } from "./page.js";
 import { R } from "./protocol.js";
 
-const HOST = { yt_play: "https://www.youtube.com/*", docs_open: "https://docs.google.com/*", cal_open: "https://calendar.google.com/*" };
+const HOST = { yt_play: "https://www.youtube.com/*", docs_open: "https://docs.google.com/*", docs_check: "https://docs.google.com/*", cal_save: "https://calendar.google.com/*" };
 
 /** Same origin + path and the one param `key` equal to the expected URL's; other params, %20 vs +, :443, host case are fine. */
 function sameUrl(got, want, key) {
@@ -28,14 +28,45 @@ class Done {
 
 export function makeTasks({ chrome, ready, now, sleep }) {
   let job = null; // {id, cancel} of the one running job
+  let docTab = null; // id of the tab docs_open last found ready; docs_check uses it once
+
+  /**
+   * Opens the editor, waits for an enabled Save, clicks it once, then (with guests) clicks Send once in the invitation
+   * dialog. After the Save click one deadline covers everything and cancel / JOB_MAX are ignored: a half-sent
+   * invitation is worse than a late answer. saved = the tab left the editor.
+   */
+  async function calSave(cmd, open, waitUrl, page, call, nap) {
+    const guests = new URL(cmd.url).searchParams.has("add");
+    const tabId = await open(cmd.url, false);
+    await waitUrl(tabId, (u) => CAL_EDIT_RE.test(u), PAGE_POLL, PAGE_WAIT);
+    const saveEnd = now() + CAL_SAVE_WAIT + 2000;
+    let blind = 0;
+    for (;;) {
+      const tab = await call(chrome.tabs.get(tabId));
+      blind = tab.status === "complete" && !tab.url ? blind + 1 : 0;
+      if (blind >= LOGIN_CHECKS) return R.needs_login;
+      if (tab.url && CAL_EDIT_RE.test(tab.url) && (await page(tabId, calClick, [SEL, "save"]))?.s === "clicked") break;
+      if (now() >= saveEnd) return R.timeout;
+      await nap(PAGE_POLL);
+    }
+    const end = now() + CAL_SAVE_WAIT + 2000;
+    const late = (p) => Promise.race([p, sleep(Math.max(0, end - now())).then(() => Promise.reject(new Done(R.timeout)))]);
+    let sent = !guests;
+    for (;;) {
+      const tab = await late(chrome.tabs.get(tabId));
+      if (tab.url && !CAL_EDIT_RE.test(tab.url)) return R.saved;
+      if (!sent && tab.url && (await late(chrome.scripting.executeScript({ target: { tabId }, func: calClick, args: [SEL, "send"] })))?.[0]?.result?.s === "clicked") sent = true;
+      if (now() >= end) return R.timeout;
+      await late(sleep(Math.min(PAGE_POLL, end - now())));
+    }
+  }
 
   async function exec(cmd, call) {
+    if (cmd.op === "docs_open") docTab = null; // a new Doc forgets the old one at once
+    const checkTab = cmd.op === "docs_check" ? docTab : null;
+    if (cmd.op === "docs_check") docTab = null; // one use, even if the check fails
     // Nothing touches the browser until the storage lockdown succeeded.
     try {
-      // Waited for in slices: a standing timer keeps the job's clock moving while the lockdown is pending.
-      let settled = false;
-      const flag = ready.then(() => (settled = true), () => (settled = true));
-      while (!settled) await call(Promise.race([flag, sleep(JOB_TICK)]));
       await call(ready);
     } catch (e) {
       throw e instanceof Done ? e : new Done(R.unsafe);
@@ -68,12 +99,33 @@ export function makeTasks({ chrome, ready, now, sleep }) {
       }
     }
 
-    if (cmd.op === "docs_open" || cmd.op === "cal_open") {
-      const tabId = await open(cmd.op === "docs_open" ? DOCS_URL : cmd.url, false);
-      const re = cmd.op === "docs_open" ? DOCS_EDIT_RE : CAL_EDIT_RE;
-      await waitUrl(tabId, (u) => re.test(u), PAGE_POLL, PAGE_WAIT);
+    if (cmd.op === "docs_open") {
+      const tabId = await open(DOCS_URL, false);
+      await waitUrl(tabId, (u) => DOCS_EDIT_RE.test(u), PAGE_POLL, PAGE_WAIT);
+      const end = now() + DOCS_READY;
+      while ((await page(tabId, docsReady, [SEL])) !== true) {
+        if (now() >= end) return R.timeout;
+        await nap(PAGE_POLL);
+      }
+      docTab = tabId;
       return R.editor_open;
     }
+
+    if (cmd.op === "docs_check") {
+      if (checkTab === null) return R.not_front;
+      let tab;
+      try {
+        tab = await call(chrome.tabs.get(checkTab));
+      } catch (e) {
+        if (e instanceof Done) throw e;
+        return R.not_front; // the tab is gone
+      }
+      if (!tab.url || !DOCS_EDIT_RE.test(tab.url) || !tab.active) return R.not_front;
+      if ((await call(chrome.windows.get(tab.windowId)))?.focused !== true) return R.not_front;
+      return (await page(checkTab, docsReady, [SEL])) === true ? R.editor_open : R.not_front;
+    }
+
+    if (cmd.op === "cal_save") return calSave(cmd, open, waitUrl, page, call, nap);
 
     // yt_play: results page -> first real video -> watch page -> is it playing
     const tabId = await open(cmd.url, true);
