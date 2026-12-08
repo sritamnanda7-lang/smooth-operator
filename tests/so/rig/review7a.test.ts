@@ -183,10 +183,10 @@ describe("nits", () => {
     expect(one("approval_pending")).toBe("");
     expect(one("whenever")).toMatch(/state/);
   });
-  it("F7 pattern is res=10 with a word boundary; M2 waits for the stop outcome (res=47)", () => {
+  it("F7 pattern accepts res=10 or 11 (playing or ad) with a word boundary; M2 waits for the stop outcome (res=47)", () => {
     const s = JSON.parse(read("suites", "step7a.json"));
     const row = (id: string) => s.rows.find((r: { row: string }) => r.row === id);
-    expect(row("F7").patterns).toEqual(["res=10\\b"]);
+    expect(row("F7").patterns).toEqual(["res=1[01]\\b"]);
     expect(row("M2").patterns[1]).toBe("res=47\\b");
   });
   it("run.sh redirects stderr before the input redirect", () => {
