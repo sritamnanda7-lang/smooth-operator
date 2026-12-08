@@ -65,8 +65,11 @@ export function noBrainLine(logLines) {
 
 /** M2/M4: an `exec outcome=` line with this `res` code (47 = Stopped, 71 = Awaiting, 24 = Saved), and its `ms` if wanted. */
 export function execRes(logLines, res) {
-  const n = logLines.filter((l) => new RegExp(`\\bexec outcome=\\d+ op=\\d+ res=${res}\\b`).test(l)).length;
-  return { pass: n >= 1, code: `res${res}_lines=${n}` };
+  const r = Number(res);
+  if (!Number.isInteger(r) || r < 0) return { pass: false, code: "bad_res" };
+  const re = new RegExp(`\\bexec outcome=\\d+ op=\\d+ res=${r}\\b`); // numeric only: no caller text in the pattern
+  const n = logLines.filter((l) => re.test(l)).length;
+  return { pass: n >= 1, code: `res${r}_lines=${n}` };
 }
 
 /** Activity file name for a local date, as safety/activity.rs names it. */

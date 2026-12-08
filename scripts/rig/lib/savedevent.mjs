@@ -48,9 +48,13 @@ export function titleMatches(part, title) {
 export function timeMatches(text, hhmm) {
   const tm = TIME_RE.exec(hhmm ?? "");
   if (!tm || typeof text !== "string") return false;
+  // Rebuilt from numbers so no caller text ever reaches a RegExp source (CodeQL js/regex-injection).
   const h = Number(tm[1]);
-  const min = tm[2];
-  if (new RegExp(`(?<![\\d:])${tm[1]}:${min}(?![\\d])`).test(text)) return true;
+  const m = Number(tm[2]);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) return false;
+  const min = String(m).padStart(2, "0");
+  const h24 = String(h).padStart(2, "0");
+  if (new RegExp(`(?<![\\d:])${h24}:${min}(?![\\d])`).test(text)) return true;
   const h12 = h % 12 === 0 ? 12 : h % 12;
   const mer = h < 12 ? "a" : "p";
   const mm = min === "00" ? "(?::00)?" : `:${min}`;
