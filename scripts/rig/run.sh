@@ -7,6 +7,7 @@
 #   run.sh start <ext-dir>                 preflight, mark the run, caffeinate, launch SO Debug (brain fake unless SO_RIG_BRAIN=real)
 #   run.sh say "<phrase>" [pattern]        send one phrase; wait for the next log line matching pattern (default "exec outcome=")
 #   run.sh watch                           exit 1 if real Chrome is running (call it in a loop during a run)
+#   run.sh logline                         print the app log's current line count (rows record it, then pass it as sinceLine)
 #   run.sh front <bundle id> | quit-app | stop     bring an app forward / quit the debug app / end the run
 set -euo pipefail
 
@@ -139,7 +140,11 @@ stop() {
   echo "stopped"
 }
 
+# Read-only: how many lines the app log has now (an integer). log_check.mjs takes it as sinceLine.
+logline() { wc -l < "$LOG_FILE" 2>/dev/null | tr -d ' ' || echo 0; }
+
 case "${1:-}" in
+  logline) logline ;;
   preflight) preflight ;;
   start) shift; start "$@" ;;
   say) shift; say_phrase "$@" ;;
@@ -147,5 +152,5 @@ case "${1:-}" in
   front) shift; front "$@" ;;
   quit-app) quit_app ;;
   stop) stop ;;
-  *) echo "usage: $0 preflight|start <ext-dir>|say <phrase> [pattern]|watch|front <bundle id>|quit-app|stop" >&2; exit 2 ;;
+  *) echo "usage: $0 logline|preflight|start <ext-dir>|say <phrase> [pattern]|watch|front <bundle id>|quit-app|stop" >&2; exit 2 ;;
 esac

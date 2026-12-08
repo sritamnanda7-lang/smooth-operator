@@ -154,7 +154,7 @@ describe("the real checks", () => {
   }
   it("cleanup.mjs confirms the test account before every operation and names its allowlist", () => {
     const src = readFileSync(join(CHECKS, "cleanup.mjs"), "utf8");
-    expect(src).toMatch(/export const OPS = \["discard_event", "trash_doc", "verify_day_empty"\]/);
+    expect(src).toMatch(/export const OPS = \["discard_event", "trash_doc", "verify_day_empty", "delete_saved_event"\]/);
     const run = src.split("export async function runOp")[1];
     expect(run.indexOf("confirmTestAccount(")).toBeGreaterThan(-1);
     expect(run.indexOf("confirmTestAccount(")).toBeLessThan(run.indexOf("discardEvent(context)"));

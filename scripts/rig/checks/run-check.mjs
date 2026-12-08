@@ -3,7 +3,7 @@
 // 1 = fail, 3 = inconclusive. Read-only: see lint-readonly.mjs.
 import { connect, sleep } from "./_cdp.mjs";
 
-const IDS = ["yt_playing", "tab_reuse", "cal_fields", "doc_open", "popup_contrast", "no_navigation"];
+const IDS = ["yt_playing", "tab_reuse", "cal_fields", "doc_open", "popup_contrast", "no_navigation", "cal_saved", "none_open"];
 const [id, raw] = process.argv.slice(2);
 if (!IDS.includes(id ?? "")) {
   console.error("usage: run-check.mjs <" + IDS.join("|") + "> [json params]");

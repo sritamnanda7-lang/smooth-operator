@@ -11,7 +11,9 @@ import { TEST_ACCOUNT_RE, exactlyOneAccount, isAccountZeroUrl, isTestIdentityAmo
 import { isDismissName } from "../lib/notice.mjs";
 
 const DOC_EDIT = /^\/document\/(?:u\/\d+\/)?d\/[\w-]+\/edit/;
-export const OPS = ["discard_event", "trash_doc", "verify_day_empty"];
+export const OPS = ["discard_event", "trash_doc", "verify_day_empty", "delete_saved_event"];
+// Titles the rig suites create (7a saves no-guest events with no approval): the delete op refuses any other title.
+export const TEST_TITLES = ["Review", "Sync", "Dentist"];
 
 /**
  * True only if exactly ONE Google account is signed in and it is the test account. (1) A probe of /u/1/ must
@@ -119,6 +121,30 @@ async function verifyDayEmpty(context, { y, m, d }) {
   }
 }
 
+/**
+ * Step 7a: a no-guest Calendar task now SAVES the event, so the rig deletes it. params: {y, m, d, title}. Day view of
+ * the test account's first calendar; acts only when exactly one chip carries the allowlisted title. Selectors UNVERIFIED (S2).
+ */
+async function deleteSavedEvent(context, { y, m, d, title }) {
+  if (![y, m, d].every(Number.isInteger) || !TEST_TITLES.includes(title)) return { pass: false, code: "bad_params" };
+  const page = await context.newPage();
+  try {
+    await page.goto(`https://calendar.google.com/calendar/u/0/r/day/${y}/${m}/${d}`, { waitUntil: "load", timeout: 30000 });
+    await page.waitForTimeout(2500);
+    await dismissNotice(page);
+    const chips = page.locator("[data-eventchip]", { hasText: title });
+    const n = await chips.count();
+    if (n === 0) return { pass: true, code: "nothing_to_delete" };
+    if (n > 1) return { pass: false, inconclusive: true, code: "chips=" + n }; // never guess which one is ours
+    await chips.first().click({ timeout: 5000 });
+    await page.locator('button[aria-label="Delete event"], [role="button"][aria-label="Delete event"]').first().click({ timeout: 5000 });
+    await page.waitForTimeout(2000);
+    return { pass: (await page.locator("[data-eventchip]", { hasText: title }).count()) === 0, code: "event_deleted" };
+  } finally {
+    await page.close();
+  }
+}
+
 export async function runOp(op, params = {}) {
   if (!OPS.includes(op)) throw new Error("operation not allowlisted");
   const { context } = await connect();
@@ -126,13 +152,14 @@ export async function runOp(op, params = {}) {
   try {
     if (op === "discard_event") return await discardEvent(context);
     if (op === "trash_doc") return await trashDoc(context);
+    if (op === "delete_saved_event") return await deleteSavedEvent(context, params);
     return await verifyDayEmpty(context, params);
   } catch (e) {
     return { pass: false, inconclusive: true, code: /Timeout/.test(String(e.message)) ? "selector_not_found" : "error" };
   }
 }
 
-// CLI: node checks/cleanup.mjs <op> ['{"y":2026,"m":12,"d":7}']
+// CLI: node checks/cleanup.mjs <op> ['{"y":2026,"m":12,"d":7}']   (delete_saved_event also needs "title")
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [op, raw] = process.argv.slice(2);
   let out;
