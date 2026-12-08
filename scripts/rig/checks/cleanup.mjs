@@ -9,6 +9,7 @@
 import { connect, pagesOn } from "./_cdp.mjs";
 import { TEST_ACCOUNT_RE, exactlyOneAccount, isAccountZeroUrl, isTestIdentityAmong } from "../lib/account.mjs";
 import { isDismissName } from "../lib/notice.mjs";
+import { chipIsOurs, validateDeleteParams } from "../lib/savedevent.mjs";
 
 const DOC_EDIT = /^\/document\/(?:u\/\d+\/)?d\/[\w-]+\/edit/;
 export const OPS = ["discard_event", "trash_doc", "verify_day_empty", "delete_saved_event"];
@@ -121,25 +122,43 @@ async function verifyDayEmpty(context, { y, m, d }) {
   }
 }
 
+/** Visible text pieces per chip (text nodes, trimmed); compared in Node, never returned or printed. */
+const chipParts = (chips) =>
+  chips.evaluateAll((els) =>
+    els.map((el) => {
+      const out = [];
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) out.push((n.textContent ?? "").trim());
+      return out.filter((t) => t !== "");
+    }),
+  );
+
 /**
- * Step 7a: a no-guest Calendar task now SAVES the event, so the rig deletes it. params: {y, m, d, title}. Day view of
- * the test account's first calendar; acts only when exactly one chip carries the allowlisted title. Selectors UNVERIFIED (S2).
+ * Step 7a: a no-guest Calendar task now SAVES the event, so the rig deletes it. params: {y, m, d, title, time, savedSeen}.
+ * The runner passes savedSeen:true only after it saw res=24 (Saved) in the app log for this row; without it the op
+ * refuses. Acts only on exactly one chip whose title part is exactly `title` AND that shows the start `time` ("15:00").
+ * Zero chips is INCONCLUSIVE (a saved event was expected). Selectors UNVERIFIED (S2).
  */
-async function deleteSavedEvent(context, { y, m, d, title }) {
-  if (![y, m, d].every(Number.isInteger) || !TEST_TITLES.includes(title)) return { pass: false, code: "bad_params" };
+async function deleteSavedEvent(context, params) {
+  const bad = validateDeleteParams(params, TEST_TITLES);
+  if (bad) return { pass: false, inconclusive: bad === "not_seen_saved", code: bad };
+  const { y, m, d, title, time } = params;
   const page = await context.newPage();
   try {
     await page.goto(`https://calendar.google.com/calendar/u/0/r/day/${y}/${m}/${d}`, { waitUntil: "load", timeout: 30000 });
     await page.waitForTimeout(2500);
+    if (!/^\/calendar\/u\/0\/r\/day\//.test(new URL(page.url()).pathname)) return { pass: false, inconclusive: true, code: "url_changed" };
     await dismissNotice(page);
-    const chips = page.locator("[data-eventchip]", { hasText: title });
-    const n = await chips.count();
-    if (n === 0) return { pass: true, code: "nothing_to_delete" };
-    if (n > 1) return { pass: false, inconclusive: true, code: "chips=" + n }; // never guess which one is ours
-    await chips.first().click({ timeout: 5000 });
+    const chips = page.locator("[data-eventchip]");
+    const oursNow = async () => (await chipParts(chips)).map((p, i) => (chipIsOurs(p, title, time) ? i : -1)).filter((i) => i >= 0);
+    const ours = await oursNow();
+    if (ours.length === 0) return { pass: false, inconclusive: true, code: "nothing_to_delete" }; // a saved event was expected
+    if (ours.length > 1) return { pass: false, inconclusive: true, code: "chips=" + ours.length }; // never guess which one is ours
+    await chips.nth(ours[0]).click({ timeout: 5000 });
     await page.locator('button[aria-label="Delete event"], [role="button"][aria-label="Delete event"]').first().click({ timeout: 5000 });
     await page.waitForTimeout(2000);
-    return { pass: (await page.locator("[data-eventchip]", { hasText: title }).count()) === 0, code: "event_deleted" };
+    const left = (await oursNow()).length;
+    return { pass: left === 0, code: "event_deleted" };
   } finally {
     await page.close();
   }
@@ -159,7 +178,7 @@ export async function runOp(op, params = {}) {
   }
 }
 
-// CLI: node checks/cleanup.mjs <op> ['{"y":2026,"m":12,"d":7}']   (delete_saved_event also needs "title")
+// CLI: node checks/cleanup.mjs <op> ['{"y":2026,"m":12,"d":7}']   (delete_saved_event also needs "title", "time" and "savedSeen":true)
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [op, raw] = process.argv.slice(2);
   let out;

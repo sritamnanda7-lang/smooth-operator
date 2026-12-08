@@ -6,10 +6,6 @@ import { pagesOn } from "./_cdp.mjs";
 
 export const id = "cal_saved";
 
-const chipTexts = () => {
-  return Array.from(document.querySelectorAll("[data-eventchip]")).map((c) => c.textContent ?? "");
-};
-
 /** params: {title?: string}. Code: editors=N chip=1|0|na. */
 export async function runCheck({ context }, params = {}) {
   const editors = pagesOn(context, "calendar.google.com", /eventedit|\/render/).length;
@@ -17,8 +13,12 @@ export async function runCheck({ context }, params = {}) {
   if (cals.length === 0) return { pass: false, code: "no_calendar_tab" };
   let chip = "na";
   if (typeof params.title === "string") {
-    const texts = await cals[0].evaluate(chipTexts);
-    chip = texts.length === 0 ? "na" : texts.some((t) => t.includes(params.title)) ? "1" : "0";
+    // Runs in the page: the comparison happens there and only a boolean (null = no chips) leaves it.
+    const hit = await cals[0].evaluate((titleArg) => {
+      const chips = Array.from(document.querySelectorAll("[data-eventchip]"));
+      return chips.length === 0 ? null : chips.some((c) => (c.textContent ?? "").includes(titleArg));
+    }, params.title);
+    chip = hit === null ? "na" : hit ? "1" : "0";
   }
   return { pass: editors === 0, code: `editors=${editors} chip=${chip}` };
 }

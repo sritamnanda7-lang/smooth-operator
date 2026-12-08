@@ -13,6 +13,7 @@ export const LOG_CHECKS = ["activity_integers", "activity_has", "log_clean", "no
 /** Titles checks/cleanup.mjs will delete (its TEST_TITLES) and weekday names for `friday`-style dates. */
 export const CLEANUP_TITLES = ["Review", "Sync", "Dentist"];
 export const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+export const HOOK_STATES = ["after_task", "approval_pending"];
 export const KINDS = ["phrase", "invariant"];
 export const PRES = ["none", "browser_quit", "youtube_tab_open"];
 export const LABEL = "debug/CfT/typed";
@@ -60,7 +61,7 @@ export function validateSuite(suite) {
       if (typeof p !== "string" || p.trim() === "" || Buffer.byteLength(p, "utf8") > MAX_PHRASE_BYTES || /[\u0000-\u001f]/.test(p)) err.push(`${at}: epilogue[${ei}] is not a valid phrase`);
     }
     for (const [hi, h] of (r.hooks ?? []).entries()) {
-      if (h?.id !== "idle_ram" || typeof h.state !== "string" || !isInt(h.afterPhrase) || h.afterPhrase < 0 || h.afterPhrase >= phrases.length) err.push(`${at}: hooks[${hi}] needs id idle_ram, a state and afterPhrase inside phrases`);
+      if (h?.id !== "idle_ram" || !HOOK_STATES.includes(h.state) || !isInt(h.afterPhrase) || h.afterPhrase < 0 || h.afterPhrase >= phrases.length) err.push(`${at}: hooks[${hi}] needs id idle_ram, a state and afterPhrase inside phrases`);
       else if (!isInt(h.waitS) || h.waitS < 1 || h.waitS > 600) err.push(`${at}: hooks[${hi}] waitS must be an integer 1..600`);
     }
     if (r.patterns !== undefined) {
@@ -77,6 +78,8 @@ export function validateSuite(suite) {
       const okTitle = CLEANUP_TITLES.includes(cp?.title);
       const okDay = (isInt(cp?.dayOffset) && cp.dayOffset >= 0 && cp.dayOffset <= 7) !== (WEEKDAYS.includes(cp?.weekday));
       if (!okTitle || !okDay) err.push(`${at}: cleanupParams need an allowlisted title and exactly one of dayOffset (0..7) or weekday`);
+      // event_saved deletes by title AND start time (HH:MM, 24h), and resolveCleanupDate needs it for same-weekday dates.
+      if (r.cleanup === "event_saved" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(cp?.time ?? "")) err.push(`${at}: cleanupParams.time must be HH:MM (24h) for event_saved`);
     }
     if (r.minPasses !== undefined && (!isInt(r.minPasses) || r.minPasses < 1 || r.minPasses > (r.runs ?? 1))) err.push(`${at}: minPasses must be an integer 1..runs`);
     if (r.interrupt !== undefined && !(isInt(r.interrupt?.quitAfterMs) && isInt(r.interrupt?.settleMs))) err.push(`${at}: interrupt needs integer quitAfterMs and settleMs`);

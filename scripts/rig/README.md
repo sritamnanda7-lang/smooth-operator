@@ -23,5 +23,14 @@ Unverified until the Mac (spike S2): the page selectors in `checks/*.mjs` and `c
 
 ## Step 7a suite (suites/step7a.json)
 No approval path: rows that need Fn+Enter / Fn+Esc are SPOT. Per AUTO row the runner: `run.sh logline` (mark), then `run.sh say "<phrase>" "<pattern>"` per phrase (the row's `patterns`), then the row's checks
-(`node checks/run-check.mjs <id> '<params>'`, `node log-check.mjs <id> '{"sinceLine":N,...}'`), then `epilogue` phrases, then cleanup (`SO_RIG_TEST_ACCOUNT=... node checks/cleanup.mjs delete_saved_event '{"y":..,"m":..,"d":..,"title":".."}'`).
+(`node checks/run-check.mjs <id> '<params>'`, `node log-check.mjs <id> '{"sinceLine":N,"ino":I,"size":S,...}'` (N I S from `run.sh logmark` taken before the row)), then `epilogue` phrases, then cleanup (below).
 Invariant rows (M5, M6, F12) run after M2-F9. M8 takes about 11 minutes (two 300 s idle waits). Unverified until the Mac: the exec `res=` patterns in the suite, the `delete_saved_event` selectors, `none_open`/`cal_saved`, and the debug app's executable name for `idle-ram.sh` (`SO_EXE_NAME`).
+
+### Saved-event cleanup (7a review fixes)
+- Date: the runner computes the day with `resolveCleanupDate({dayOffset|weekday, time}, now)` (`lib/savedevent.mjs`, a copy of `resolve_date` in `so/exec/ops.rs`: the same weekday is today only while `time` is still ahead). Take `now` from the clock when the phrase was sent.
+- Delete only after the runner saw `res=24` (Saved) in the app log for that row. It then calls `SO_RIG_TEST_ACCOUNT=... node checks/cleanup.mjs delete_saved_event '{"y":..,"m":..,"d":..,"title":"Review","time":"15:00","savedSeen":true}'`. Without `savedSeen:true` the op refuses (exit 3); never pass it from anything but that log line.
+- The op acts on exactly one chip whose own text is exactly the title (trimmed, case-sensitive) and that shows the start time (12h or 24h display). Zero matching chips is INCONCLUSIVE (exit 3), never a pass: a saved event was expected. y/m/d are integers (m 1-12, d 1-31, y within a year of now).
+- Log checks are INCONCLUSIVE (exit 3) when `sinceLine` is past the end, the log rotated since the mark (inode changed / file shrank), or the slice is empty (M3, M6 never pass on no data).
+
+### M8 (idle RAM)
+`idle-hook.sh` attaches to the running app. idle-ram.sh normally counts only WebKit helpers that start after it begins (launch mode), which would skip a running app's webview. The hook sets `SO_WEBKIT_ALL=1` (count all WebKit helpers; keep Safari/Mail closed on the rig Mac) and exits 4 if no WebKit line is in the output. Unverified until the Mac. M2's stop pattern `res=47\b` comes from `exec/mod.rs` (Res::Stopped = 47) and `metrics.rs`; whether a spoken stop of an already-finished task logs that line is unverified (it times out, honestly).

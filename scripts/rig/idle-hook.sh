@@ -10,9 +10,14 @@ set -euo pipefail
 STATE=${1:?usage: idle-hook.sh after_task|approval_pending [wait seconds]}
 case "$STATE" in after_task|approval_pending) ;; *) echo "idle-hook: unknown state '$STATE'" >&2; exit 2 ;; esac
 WAIT=${2:-300}
-[[ "$WAIT" =~ ^[0-9]{1,3}$ ]] || { echo "idle-hook: wait must be whole seconds (1..999)" >&2; exit 2; }
+[[ "$WAIT" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "idle-hook: wait must be whole seconds (1..999)" >&2; exit 2; }
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 APP=${SO_RIG_IDLE_APP:-$REPO/desktop/src-tauri/target/debug/bundle/macos/SO Debug.app}
 [ -d "$APP" ] || { echo "idle-hook: no app at $APP" >&2; exit 2; }
 echo "idle-hook: state=$STATE wait=${WAIT}s"
-SO_WAIT="$WAIT" SO_CPU_WINDOW="${SO_CPU_WINDOW:-60}" "$REPO/scripts/idle-ram.sh" "$APP"
+# Attach mode: the app is already running, so its WebKit helpers pre-date idle-ram.sh's snapshot; SO_WEBKIT_ALL=1
+# counts them (rig machine: no other WebKit app open). No WebKit line in the output = the webview was not counted.
+OUT=$(SO_WEBKIT_ALL=1 SO_WAIT="$WAIT" SO_CPU_WINDOW="${SO_CPU_WINDOW:-60}" "$REPO/scripts/idle-ram.sh" "$APP") && rc=0 || rc=$?
+printf '%s\n' "$OUT"
+printf '%s\n' "$OUT" | grep -q 'WebKit' || { echo "idle-hook: no WebKit helper counted: the webview is missing from the total, do not trust it" >&2; exit 4; }
+exit "$rc"

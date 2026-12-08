@@ -3,7 +3,7 @@
 # Gate 4 (macOS): idle phys_footprint sum (Activity Monitor "Memory") of the app process tree
 # + NEW com.apple.WebKit.* helpers, and CPU %. RSS sum reported as info only (it counts shared
 # WebKit pages once per process). Metric = footprint: founder decision 2026-11-08.
-# Usage: scripts/idle-ram.sh "/path/Smooth Operator.app" [--launch]   (default: attach to running app)
+# Usage: scripts/idle-ram.sh "/path/Smooth Operator.app" [--launch]   (default: attach to running app; SO_WEBKIT_ALL=1 then counts all WebKit helpers)
 # Quit Safari/Mail/other WebKit apps first. Pass = footprint sum < 150 MB and CPU < 1% of one core.
 # Writes no secrets; output only numbers and process names.
 set -euo pipefail
@@ -28,6 +28,9 @@ cpu_sec() { # cumulative cputime of pid -> seconds
 }
 
 before=$(webkit_pids)
+# Attach mode on an app that is already running: its WebKit helpers are in `before`, so they would be skipped.
+# SO_WEBKIT_ALL=1 counts every WebKit helper present instead (quit Safari/Mail/other WebKit apps first, as above).
+[ "${SO_WEBKIT_ALL:-}" != 1 ] || before=""
 if [ "$LAUNCH" = "--launch" ]; then open -n "$APP"; fi
 echo "waiting ${WAIT}s for idle..."; sleep "$WAIT"
 

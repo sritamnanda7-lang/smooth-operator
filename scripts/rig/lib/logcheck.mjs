@@ -35,9 +35,18 @@ export function activityHasEvents(text, evs) {
   return { pass: evs.length > 0 && missing.length === 0, code: `missing=${missing.length}` };
 }
 
-/** Log lines after `sinceLine` (a line count taken before the row ran; 0 = whole log). */
+/** Raw line count as `wc -l` sees it (blank lines count). */
+export function rawLineCount(text) {
+  const raw = String(text ?? "").split("\n");
+  return raw.length - (raw[raw.length - 1] === "" ? 1 : 0);
+}
+
+/**
+ * Log lines after `sinceLine` (a `wc -l` count taken before the row ran; 0 = whole log). Slice the RAW lines first, then
+ * drop blanks, so the count means the same thing as run.sh logline.
+ */
 export function logSince(text, sinceLine = 0) {
-  return lines(text).slice(Math.max(0, sinceLine));
+  return String(text ?? "").split("\n").slice(Math.max(0, sinceLine)).filter((l) => l !== "");
 }
 
 /** M6: no leak pattern and none of the literal `sentinels` (the row's own spoken words and fixed draft text). */
@@ -68,10 +77,23 @@ export function activityFileName(d = new Date()) {
 
 export const LOG_CHECK_IDS = ["activity_integers", "activity_has", "log_clean", "no_brain_line", "exec_res"];
 
-/** Pure dispatch (unit-tested): the texts come in as arguments. */
-export function verdict(id, { log = "", activity = "" }, p = {}) {
+const LOG_ONLY = ["log_clean", "no_brain_line", "exec_res"];
+
+/**
+ * Pure dispatch (unit-tested): the texts come in as arguments. `meta` ({ino, size}) is the log file's identity now;
+ * params `ino`/`size` are the mark taken with the line count (run.sh logmark). A log that rotated, a mark beyond the
+ * end, or an empty slice is INCONCLUSIVE ({pass:false, inconclusive:true}), never a pass.
+ */
+export function verdict(id, { log = "", activity = "", ino, size }, p = {}) {
   const since = Number.isInteger(p.sinceLine) ? p.sinceLine : 0;
+  if (LOG_ONLY.includes(id)) {
+    if ((Number.isInteger(p.ino) && Number.isInteger(ino) && p.ino !== ino) || (Number.isInteger(p.size) && Number.isInteger(size) && size < p.size)) {
+      return { pass: false, inconclusive: true, code: "rotated" };
+    }
+    if (since > rawLineCount(log)) return { pass: false, inconclusive: true, code: "since_beyond_end" };
+  }
   const ls = logSince(log, since);
+  if ((id === "log_clean" || id === "no_brain_line") && ls.length === 0) return { pass: false, inconclusive: true, code: "no_data" };
   switch (id) {
     case "activity_integers": return activityIntegersOnly(activity);
     case "activity_has": return activityHasEvents(activity, Array.isArray(p.evs) ? p.evs.filter(Number.isInteger) : []);

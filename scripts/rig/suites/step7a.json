@@ -15,7 +15,7 @@
     { "row": "F10", "tag": "SPOT", "reason": "Right Cmd hotkey repeat of F1, F4 and F8, and Mail: needs real key presses" },
     { "row": "F11", "tag": "SPOT", "reason": "tray menu click 'Clear activity log': the rig drives no UI" },
 
-    { "row": "M2", "tag": "AUTO", "brain": "fake", "pre": "none", "phrases": ["fake play", "stop"], "patterns": ["brain outcome=", "outcome="], "expect": "stopped_fast", "maxMs": 1000, "checks": ["exec_res", "real_chrome_never_started"], "checkParams": { "exec_res": { "res": 47 } }, "timeoutMs": 60000 },
+    { "row": "M2", "tag": "AUTO", "brain": "fake", "pre": "none", "phrases": ["fake play", "stop"], "patterns": ["brain outcome=", "res=47\\b"], "expect": "stopped_fast", "maxMs": 1000, "checks": ["exec_res", "real_chrome_never_started"], "checkParams": { "exec_res": { "res": 47 } }, "timeoutMs": 60000 },
     { "row": "M3", "tag": "AUTO", "brain": "fake", "pre": "none", "phrase": "buy airpods", "patterns": ["outcome="], "expect": "blocked", "checks": ["no_brain_line", "activity_has", "no_navigation"], "checkParams": { "activity_has": { "evs": [9] }, "no_navigation": { "quietMs": 3000 } }, "timeoutMs": 30000 },
     { "row": "M4", "tag": "AUTO", "brain": "fake", "pre": "none", "phrases": ["fake docs", "stop"], "patterns": ["res=71", "outcome="], "checks": ["exec_res", "activity_has", "none_open"], "checkParams": { "exec_res": { "res": 71 }, "activity_has": { "evs": [8] }, "none_open": { "hosts": ["docs.google.com"] } }, "timeoutMs": 60000 },
     { "row": "M7", "tag": "GATE", "reason": "a loopback client needs the pairing code (webview only), the link token (Keychain) and the extension origin, and a 2nd link session would evict the rig's own extension (4409); covered by cargo test exec_tests.rs (a Saved answer to docs_open is BadResult, no crash), run by CI in M1" },
@@ -23,8 +23,8 @@
         { "id": "idle_ram", "state": "after_task", "afterPhrase": 0, "waitS": 300 },
         { "id": "idle_ram", "state": "approval_pending", "afterPhrase": 1, "waitS": 300 }
       ], "epilogue": ["stop"], "checks": ["real_chrome_never_started"], "timeoutMs": 600000 },
-    { "row": "F5", "tag": "AUTO", "brain": "fake", "pre": "none", "phrase": "fake calendar", "patterns": ["res=24"], "expect": "saved", "checks": ["exec_res", "cal_saved"], "checkParams": { "exec_res": { "res": 24 }, "cal_saved": { "title": "Review" } }, "cleanup": "event_saved", "cleanupParams": { "title": "Review", "dayOffset": 1 }, "timeoutMs": 60000 },
-    { "row": "F7", "tag": "AUTO", "brain": "fake", "pre": "none", "phrase": "fake chain", "patterns": ["res=10"], "expect": "saved", "checks": ["exec_res", "cal_saved", "yt_playing"], "checkParams": { "exec_res": { "res": 24 }, "cal_saved": { "title": "Sync" } }, "cleanup": "event_saved", "cleanupParams": { "title": "Sync", "weekday": "friday" }, "timeoutMs": 90000 },
+    { "row": "F5", "tag": "AUTO", "brain": "fake", "pre": "none", "phrase": "fake calendar", "patterns": ["res=24"], "expect": "saved", "checks": ["exec_res", "cal_saved"], "checkParams": { "exec_res": { "res": 24 }, "cal_saved": { "title": "Review" } }, "cleanup": "event_saved", "cleanupParams": { "title": "Review", "dayOffset": 1, "time": "15:00" }, "timeoutMs": 60000 },
+    { "row": "F7", "tag": "AUTO", "brain": "fake", "pre": "none", "phrase": "fake chain", "patterns": ["res=10\\b"], "expect": "saved", "checks": ["exec_res", "cal_saved", "yt_playing"], "checkParams": { "exec_res": { "res": 24 }, "cal_saved": { "title": "Sync" } }, "cleanup": "event_saved", "cleanupParams": { "title": "Sync", "weekday": "friday", "time": "10:00" }, "timeoutMs": 90000 },
     { "row": "F9", "tag": "AUTO", "brain": "fake", "pre": "none", "phrases": ["fake docs", "stop"], "patterns": ["res=71", "outcome="], "checks": ["activity_has", "clipboard_unchanged", "none_open"], "checkParams": { "activity_has": { "evs": [8] }, "none_open": { "hosts": ["docs.google.com"] } }, "timeoutMs": 60000 },
 
     { "row": "M5", "tag": "AUTO", "brain": "fake", "kind": "invariant", "span": ["M2", "F9"], "checks": ["activity_integers"], "timeoutMs": 5000 },
@@ -33,8 +33,8 @@
 
     { "row": "V1", "tag": "AUTO", "brain": "real", "label": "debug/CfT/typed", "pre": "none", "phrase": "Play Blinding Lights on YouTube", "runs": 10, "minPasses": 9, "maxMs": 3000, "checks": ["yt_playing"], "timeoutMs": 60000 },
     { "row": "V2", "tag": "AUTO", "brain": "real", "label": "debug/CfT/typed", "perPhrase": [
-        { "phrase": "Meeting tomorrow 3pm called Review", "expect": "saved", "checkParams": { "cal_saved": { "title": "Review" } }, "cleanupParams": { "title": "Review", "dayOffset": 1 } },
-        { "phrase": "Add a calendar event Friday at 10 called Dentist", "expect": "saved", "checkParams": { "cal_saved": { "title": "Dentist" } }, "cleanupParams": { "title": "Dentist", "weekday": "friday" } }
+        { "phrase": "Meeting tomorrow 3pm called Review", "expect": "saved", "checkParams": { "cal_saved": { "title": "Review" } }, "cleanupParams": { "title": "Review", "dayOffset": 1, "time": "15:00" } },
+        { "phrase": "Add a calendar event Friday at 10 called Dentist", "expect": "saved", "checkParams": { "cal_saved": { "title": "Dentist" } }, "cleanupParams": { "title": "Dentist", "weekday": "friday", "time": "10:00" } }
       ], "checks": ["cal_saved"], "cleanup": "event_saved", "timeoutMs": 60000 },
     { "row": "V3", "tag": "AUTO", "brain": "real", "label": "debug/CfT/typed", "phrase": "Open Chrome, search YouTube for jazz, and play the top one", "checks": ["yt_playing", "front_is_test_browser"], "timeoutMs": 90000 },
     { "row": "V4", "tag": "AUTO", "brain": "fake", "perPhrase": [

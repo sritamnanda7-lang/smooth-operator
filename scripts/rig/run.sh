@@ -8,6 +8,7 @@
 #   run.sh say "<phrase>" [pattern]        send one phrase; wait for the next log line matching pattern (default "exec outcome=")
 #   run.sh watch                           exit 1 if real Chrome is running (call it in a loop during a run)
 #   run.sh logline                         print the app log's current line count (rows record it, then pass it as sinceLine)
+#   run.sh logmark                         "<lines> <inode> <size>": pass them as sinceLine, ino, size so log checks can see a rotation
 #   run.sh front <bundle id> | quit-app | stop     bring an app forward / quit the debug app / end the run
 set -euo pipefail
 
@@ -29,6 +30,9 @@ EXIT_WATCH=4                             # the process watch tripped (real Chrom
 RELEASE_ID="com.sritamnanda.smoothoperator"
 PORT=47815
 PIDFILE="$RIG/run.pids"
+
+# The braces take the failing `< file` redirect inside the 2>/dev/null: a missing log is 0 lines, silently.
+lines_of_log() { local n; n=$({ wc -l < "$LOG_FILE"; } 2>/dev/null | tr -d ' '); echo "${n:-0}"; }
 
 running() { [ -n "$(lsappinfo find "bundleid=$1" 2>/dev/null)" ]; }   # by bundle id, never by name
 
@@ -67,7 +71,7 @@ start() {
   caffeinate -dimsu </dev/null >/dev/null 2>&1 &   # detached: a caller reading our output never waits on it; `stop` kills it
   echo $! > "$PIDFILE"
   # SO_TEST_BROWSER points at the wrapper (debug builds only); the other flags are the step-3/step-4 debug switches.
-  local logbefore; logbefore=$(wc -l < "$LOG_FILE" 2>/dev/null | tr -d ' ' || echo 0)
+  local logbefore; logbefore=$(lines_of_log)
   open -n "$APP" --env SO_DEBUG_INPUT=1 --env SO_BRAIN_FAKE="$([ "${SO_RIG_BRAIN:-fake}" = real ] && echo 0 || echo 1)" --env SO_TEST_BROWSER="$TEST_BROWSER_APP"
   local i
   for i in $(seq 1 60); do [ -S "$SOCK" ] && break; sleep 0.5; done
@@ -90,7 +94,7 @@ say_phrase() {
   [ "$(printf '%s' "$phrase" | wc -c | tr -d ' ')" -le 200 ] || { echo "run: phrase over 200 bytes" >&2; exit 2; }
   [ -S "$SOCK" ] || { echo "run: no socket (is the app running?)" >&2; exit 1; }
   watch_chrome >/dev/null
-  local before; before=$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)
+  local before; before=$(lines_of_log)
   local t0; t0=$(python3 -c 'import time; print(int(time.time()*1000))')
   local reply; reply=$(printf '%s\n' "$phrase" | nc -U "$SOCK" -w 3 || true)
   [ "$reply" = "ok" ] || { echo "run: socket answered '$reply'" >&2; exit 1; }
@@ -141,10 +145,13 @@ stop() {
 }
 
 # Read-only: how many lines the app log has now (an integer). log_check.mjs takes it as sinceLine.
-logline() { wc -l < "$LOG_FILE" 2>/dev/null | tr -d ' ' || echo 0; }
+logline() { lines_of_log; }
+# Same, plus the file's inode and size: "<lines> <ino> <size>" (macOS stat). log_check.mjs uses ino/size to see a rotation.
+logmark() { echo "$(lines_of_log) $(stat -f '%i %z' "$LOG_FILE" 2>/dev/null || echo '0 0')"; }
 
 case "${1:-}" in
   logline) logline ;;
+  logmark) logmark ;;
   preflight) preflight ;;
   start) shift; start "$@" ;;
   say) shift; say_phrase "$@" ;;
@@ -152,5 +159,5 @@ case "${1:-}" in
   front) shift; front "$@" ;;
   quit-app) quit_app ;;
   stop) stop ;;
-  *) echo "usage: $0 logline|preflight|start <ext-dir>|say <phrase> [pattern]|watch|front <bundle id>|quit-app|stop" >&2; exit 2 ;;
+  *) echo "usage: $0 logline|logmark|preflight|start <ext-dir>|say <phrase> [pattern]|watch|front <bundle id>|quit-app|stop" >&2; exit 2 ;;
 esac

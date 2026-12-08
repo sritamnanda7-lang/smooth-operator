@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: FSL-1.1-MIT
 // Usage: node log-check.mjs <id> ['{"sinceLine":N,...}']  -> one JSON line {id, pass, code}; exit 0 pass, 1 fail,
-// 3 inconclusive (file unreadable). Read-only: reads the app log and today's activity file, prints counts only.
+// 3 inconclusive (file unreadable, log rotated since the mark, sinceLine past the end, no data). Read-only: reads the app log and today's activity file, prints counts only.
 //   activity_integers            M5: every activity line is numbers only (and the file has lines)
 //   activity_has {evs:[8]}       F9/M4: those event codes are in the file (8 = Stopped)
+//   (log checks also take the mark from `run.sh logmark`: {sinceLine, ino, size})
 //   log_clean {sinceLine, sentinels:[...]}   M6: no URL, key name or sentinel in the log
 //   no_brain_line {sinceLine}    M3/V4: the brain was never called
 //   exec_res {sinceLine, res}    M2/M4/F5: an exec line with this res code (47 Stopped, 71 Awaiting, 24 Saved)
@@ -26,9 +27,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (!LOG_CHECK_IDS.includes(id ?? "")) throw new Error("usage");
     const needsActivity = id === "activity_integers" || id === "activity_has";
     const file = needsActivity ? activityPath() : logPath();
-    if (statSync(file).size === 0 && !needsActivity) throw new Error("empty");
+    const st = statSync(file);
+    if (st.size === 0 && !needsActivity) throw new Error("empty");
     const text = readFileSync(file, "utf8");
-    out = verdict(id, needsActivity ? { activity: text } : { log: text }, raw ? JSON.parse(raw) : {});
+    out = verdict(id, needsActivity ? { activity: text } : { log: text, ino: statSync(file).ino, size: st.size }, raw ? JSON.parse(raw) : {});
   } catch (e) {
     out = { pass: false, inconclusive: true, code: "unreadable" };
   }
