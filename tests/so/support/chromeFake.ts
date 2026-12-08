@@ -263,6 +263,7 @@ export function makeTime() {
     pending: () => sleepers.length,
     sleep: (ms: number) => new Promise<void>((res) => void sleepers.push({ at: t + ms, res })),
     async advance(ms: number) {
+      await settle(6); // 7a: let the code under test reach its first await (it may register no timer at all before that)
       const end = t + ms;
       for (;;) {
         const due = sleepers.filter((s) => s.at <= end).sort((a, b) => a.at - b.at)[0];
@@ -279,7 +280,7 @@ export function makeTime() {
 }
 export type Time = ReturnType<typeof makeTime>;
 
-export type Tab = { id: number; windowId: number; url?: string; status: "loading" | "complete"; lastAccessed?: number };
+export type Tab = { id: number; windowId: number; url?: string; status: "loading" | "complete"; lastAccessed?: number; active?: boolean };
 export type Call = { api: string; args: unknown; at: number };
 export type Nav = { delay: number; url: string | undefined };
 
@@ -299,6 +300,10 @@ export function makeBrowser(time: Time, o: { granted?: boolean; tabs?: Tab[] } =
     tabs,
     granted: o.granted ?? true,
     getFails: false,
+    /** 7a: the window the user is in (windows.update {focused:true} moves it). */
+    focusedWindow: 1,
+    /** 7a: extra ms a call takes to settle (a slow browser). `fn` is the injected function name for executeScript. */
+    delay: (_api: string, _fn?: string): number => 0,
     nav: (url: string): Nav => ({ delay: 300, url }),
     script: {} as Record<string, (c: { tab: Tab; args: unknown[]; now: number }) => unknown>,
     hangApis: new Set<string>(), // chrome APIs (e.g. "tabs.get") whose promise never settles
@@ -307,6 +312,10 @@ export function makeBrowser(time: Time, o: { granted?: boolean; tabs?: Tab[] } =
     count: (api: string) => calls.filter((c) => c.api === api).length,
     of: (api: string) => calls.filter((c) => c.api === api).map((c) => c.args as Record<string, any>),
     scripts: (fn: string) => calls.filter((c) => c.api === "scripting.executeScript" && (c.args as any).fn === fn),
+  };
+  const pause = async (api: string, fn?: string) => {
+    const d = sim.delay(api, fn);
+    if (d > 0) await time.sleep(d);
   };
   const navigate = (tab: Tab, url: string) => {
     const n = sim.nav(url);
@@ -320,14 +329,22 @@ export function makeBrowser(time: Time, o: { granted?: boolean; tabs?: Tab[] } =
   const chrome = {
     permissions: { contains: async (q: unknown) => (log("permissions.contains", q), sim.granted) },
     tabs: {
-      query: async (q: { url?: string }) => {
+      // 7a: also `active`, `lastFocusedWindow`, `currentWindow` and `windowId` filters (the extension may use any of them).
+      query: async (q: { url?: string; active?: boolean; lastFocusedWindow?: boolean; currentWindow?: boolean; windowId?: number }) => {
         log("tabs.query", q);
+        await pause("tabs.query");
         const prefix = (q.url ?? "").replace(/\*$/, "");
-        return [...tabs.values()].filter((t) => t.url !== undefined && t.url.startsWith(prefix)).map((t) => ({ ...t }));
+        return [...tabs.values()]
+          .filter((t) => t.url !== undefined && t.url.startsWith(prefix))
+          .filter((t) => q.active === undefined || !!t.active === q.active)
+          .filter((t) => !(q.lastFocusedWindow || q.currentWindow) || t.windowId === sim.focusedWindow)
+          .filter((t) => q.windowId === undefined || t.windowId === q.windowId)
+          .map((t) => ({ ...t }));
       },
       create: async (p: { url: string; active?: boolean }) => {
         log("tabs.create", p);
-        const tab: Tab = { id: nextId++, windowId: 1, url: "", status: "loading" };
+        const tab: Tab = { id: nextId++, windowId: 1, url: "", status: "loading", active: p.active !== false };
+        if (tab.active) for (const o of tabs.values()) if (o.windowId === tab.windowId) o.active = false;
         tabs.set(tab.id, tab);
         navigate(tab, p.url);
         return { ...tab };
@@ -337,18 +354,32 @@ export function makeBrowser(time: Time, o: { granted?: boolean; tabs?: Tab[] } =
         const tab = tabs.get(id);
         if (!tab) throw new Error("No tab with id");
         if (p.url) navigate(tab, p.url);
+        if ((p as { active?: boolean }).active) {
+          for (const o of tabs.values()) if (o.windowId === tab.windowId) o.active = false;
+          tab.active = true;
+        }
         return { ...tab };
       },
       get: async (id: number) => {
         log("tabs.get", { id });
         if (sim.hangApis.has("tabs.get")) return new Promise<never>(() => {});
+        await pause("tabs.get");
         const tab = tabs.get(id);
         if (!tab || sim.getFails) throw new Error("No tab with id: " + id);
         return { ...tab };
       },
     },
     windows: {
-      update: async (id: number, p: unknown) => (log("windows.update", { id, p }), {}),
+      update: async (id: number, p: unknown) => {
+        log("windows.update", { id, p });
+        if ((p as { focused?: boolean })?.focused) sim.focusedWindow = id;
+        return {};
+      },
+      // 7a: read-only window lookups (any of these may be used to learn which window is in front).
+      get: async (id: number) => (log("windows.get", { id }), await pause("windows.get"), { id, focused: id === sim.focusedWindow }),
+      getLastFocused: async () => (log("windows.getLastFocused", {}), await pause("windows.getLastFocused"), { id: sim.focusedWindow, focused: true }),
+      getCurrent: async () => (log("windows.getCurrent", {}), await pause("windows.getCurrent"), { id: sim.focusedWindow, focused: true }),
+      getAll: async () => (log("windows.getAll", {}), await pause("windows.getAll"), [...new Set([...tabs.values()].map((t) => t.windowId))].map((id) => ({ id, focused: id === sim.focusedWindow }))),
     },
     scripting: {
       executeScript: async (inj: { target: { tabId: number }; func: (...a: any[]) => unknown; args?: unknown[] }) => {
@@ -356,6 +387,7 @@ export function makeBrowser(time: Time, o: { granted?: boolean; tabs?: Tab[] } =
         log("scripting.executeScript", { tabId: inj.target.tabId, fn: inj.func.name, args: inj.args ?? [], keys: Object.keys(inj).sort() });
         if (!tab) throw new Error("No tab with id");
         if (sim.hang.has(inj.func.name)) return new Promise<never>(() => {});
+        await pause("scripting.executeScript", inj.func.name);
         const impl = sim.script[inj.func.name];
         return [{ result: impl ? impl({ tab, args: inj.args ?? [], now: time.now() }) : undefined }];
       },

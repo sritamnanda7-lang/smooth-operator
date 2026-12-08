@@ -576,3 +576,62 @@ fn x1c_fork_size_counts_fifteen_plus_the_listed_breach_and_fails_any_unlisted_ex
     let _ = fs::remove_dir_all(&tmp);
     assert!(!ok && out.contains("GATE 9: FAIL"), "an unlisted 16th file must fail the gate: {out}");
 }
+
+// ---- increment 5: cal_open retired, JOB_TICK gone, the new extension pieces exist (plan E1, E4, E5, L1) ----
+const EXT_DIR: &str = "chrome-extension";
+/// Non-comment lines of every .js file of the extension (lib/ and sw.js).
+fn ext_js_code() -> Vec<(String, usize, String)> {
+    let mut out = vec![];
+    for f in files_under(EXT_DIR, &["js"]) {
+        for (i, l) in fs::read_to_string(&f).unwrap_or_default().lines().enumerate() {
+            if !is_comment(l) {
+                out.push((relp(&f), i + 1, l.to_string()));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn i5_scanners_can_fail() {
+    assert!(!ext_js_code().is_empty() && ext_js_code().iter().any(|(f, _, _)| f.ends_with("lib/tasks.js")), "the extension scan sees lib/tasks.js");
+    let code = vec![("x.js".to_string(), 1usize, "if (op === \"cal_open\") {}".to_string())];
+    assert_eq!(hits(code, &["cal_open"]).len(), 1);
+    assert!(p("desktop/src-tauri/src/so/safety/risk.rs").is_file());
+}
+
+#[test]
+fn i5_cal_open_is_retired_in_rust_and_in_the_extension() {
+    let rust = hits(so_code(), &["CalendarOpen", "CalOpen", "cal_open"]);
+    assert_none("`CalendarOpen` / `Command::CalOpen` / \"cal_open\" in shipped Rust (plan: retire at increment 5)", rust);
+    let ext = hits(ext_js_code(), &["cal_open"]);
+    assert_none("\"cal_open\" in the extension (cmd.js must answer bad_cmd for it)", ext);
+}
+
+#[test]
+fn i5_op_code_7_stays_retired_and_the_other_codes_are_unchanged() {
+    let src = fs::read_to_string(p("desktop/src-tauri/src/so/safety/risk.rs")).unwrap();
+    let body = fn_body(&src, "pub fn op_code(");
+    assert!(!body.contains("=> 7"), "no op may take the retired code 7: {body}");
+    for (op, n) in [("AppOpen", 1), ("AppSwitch", 2), ("MediaKey", 3), ("YoutubePlay", 4), ("DocsOpen", 5), ("DocsPaste", 6), ("CalendarSave", 8), ("OpenUrl", 9), ("WebSearch", 10), ("DocsDraft", 11)] {
+        assert!(body.contains(&format!("OpKind::{op} => {n},")), "OpKind::{op} must keep log code {n}");
+    }
+}
+
+#[test]
+fn i5_job_tick_is_gone_and_the_new_constants_and_functions_exist() {
+    assert_none("JOB_TICK in the extension (E4: no standing timer while the lockdown is pending)", hits(ext_js_code(), &["JOB_TICK"]));
+    let cfg = read("chrome-extension/lib/config.js");
+    assert!(cfg.lines().any(|l| l.starts_with("export const CAL_SAVE_WAIT") && l.contains("10000")), "config.js: CAL_SAVE_WAIT = 10000");
+    assert!(cfg.lines().any(|l| l.starts_with("export const DOCS_READY")), "config.js: DOCS_READY");
+    let page = read("chrome-extension/lib/page.js");
+    for f in ["export function calClick(", "export function docsReady("] {
+        assert!(page.contains(f), "page.js must contain `{f}`");
+    }
+    let cmd = read("chrome-extension/lib/cmd.js");
+    assert!(cmd.contains("cal_save") && cmd.contains("docs_check"), "cmd.js parses cal_save and docs_check");
+    let proto = read("chrome-extension/lib/protocol.js");
+    assert!(proto.contains("saved:") && proto.contains("not_front:"), "protocol.js R has saved and not_front");
+    let tasks = read("chrome-extension/lib/tasks.js");
+    assert!(tasks.contains("docs_check") && tasks.contains("cal_save"), "tasks.js runs docs_check and cal_save");
+}

@@ -215,11 +215,44 @@ fn s01_manifest_permissions_hosts_and_forbidden_keys() {
     assert_eq!(m["key"], then["key"], "the key (and so the extension ID) must not change");
 }
 
+
+/// 1-based (start, end) lines of `function name(` in a JS file (brace matching; strings with braces are not expected in page.js).
+fn js_fn_lines(src: &str, name: &str) -> (usize, usize) {
+    let lines: Vec<&str> = src.lines().collect();
+    let at = lines.iter().position(|l| l.contains(&format!("function {name}("))).unwrap_or_else(|| panic!("function {name} not found in page.js"));
+    let (mut depth, mut seen) = (0i32, false);
+    for (i, l) in lines.iter().enumerate().skip(at) {
+        for c in l.chars() {
+            match c {
+                '{' => {
+                    depth += 1;
+                    seen = true;
+                }
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if seen && depth == 0 {
+            return (at + 1, i + 1);
+        }
+    }
+    panic!("unbalanced braces in function {name}")
+}
+
 // ---- S2: no MAIN world, no clicks / events / clipboard ----
 #[test]
 fn s02_no_main_world_no_clicks_events_or_clipboard() {
     assert_none("MAIN world or world: key", ext_hits(&["\"MAIN\"", "'MAIN'", "world:", "world :"], None));
-    assert_none("click / event / clipboard API", ext_hits(&[".click(", "dispatchEvent", "KeyboardEvent", "MouseEvent", "execCommand", "navigator.clipboard"], None));
+    // 7a (plan "s6 check edits", E5): the one allowed `.click(` is inside `calClick` in lib/page.js; no submit/focus either.
+    assert_none("event / clipboard / submit / focus API", ext_hits(&["dispatchEvent", "KeyboardEvent", "MouseEvent", "execCommand", "navigator.clipboard", "requestSubmit", ".submit(", ".focus("], None));
+    let clicks = ext_hits(&[".click("], None);
+    assert_eq!(clicks.len(), 1, "exactly one .click( in the extension, inside calClick: {clicks:?}");
+    let (cf, cl) = clicks[0].rsplit_once(':').expect("file:line");
+    assert!(cf.ends_with("lib/page.js"), "the click lives in lib/page.js, found in {cf}");
+    let page = read(&format!("{EXT}/lib/page.js"));
+    let (a, b) = js_fn_lines(&page, "calClick");
+    let n: usize = cl.parse().unwrap();
+    assert!(n >= a && n <= b, "the .click( at line {n} must sit inside calClick (lines {a}-{b})");
     assert!(ext_code(&["js"]).iter().any(|(f, _, l)| f.ends_with("tasks.js") && l.contains("executeScript")), "positive control: tasks.js injects with executeScript");
 }
 

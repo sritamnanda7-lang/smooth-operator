@@ -181,7 +181,7 @@ fn a8_a_100_code_point_4_byte_title_fits_in_one_message() {
     assert_eq!(title.len(), 400);
     let url = ok_url(cal_url(&title, "tomorrow", "15:00", None, FakeWall::india().as_ref()));
     assert_eq!(val(&url, "text"), title);
-    let json = cmd_json(7, &Command::CalOpen { url });
+    let json = cmd_json(7, &Command::CalSave { url });
     assert!(json.len() <= 4096, "{} bytes", json.len());
 }
 
@@ -189,8 +189,8 @@ fn a8_a_100_code_point_4_byte_title_fits_in_one_message() {
 fn a8_quotes_and_backslashes_round_trip_through_cmd_json() {
     let title = "He said \"hi\" \\ back";
     let url = ok_url(cal_url(title, "tomorrow", "15:00", None, FakeWall::india().as_ref()));
-    let v: serde_json::Value = serde_json::from_str(&cmd_json(9, &Command::CalOpen { url })).expect("cmd_json is valid JSON");
-    assert_eq!(v["op"], "cal_open");
+    let v: serde_json::Value = serde_json::from_str(&cmd_json(9, &Command::CalSave { url })).expect("cmd_json is valid JSON");
+    assert_eq!(v["op"], "cal_save");
     assert_eq!(val(v["url"].as_str().unwrap(), "text"), title);
     let yq = yt_url("say \"x\" \\ y");
     let v: serde_json::Value = serde_json::from_str(&cmd_json(10, &Command::YtPlay { url: yq })).unwrap();
@@ -250,13 +250,10 @@ fn command_for_builds_the_three_commands_and_passes_time_errors_up() {
     assert_eq!(command_for(OpKind::YoutubePlay, &a, w.as_ref()), Ok(Command::YtPlay { url: yt_url("Blinding Lights") }));
     let d = Action::DocsNew { topic: "WWII".into(), words: Some(300) };
     assert_eq!(command_for(OpKind::DocsOpen, &d, w.as_ref()), Ok(Command::DocsOpen), "no topic or text ever travels with docs_open");
+    // 7a inc 5: `cal_open` is retired. Calendar is one `CalendarSave` op whose command comes from `cal_frozen` (tested
+    // below and in exec_tests.rs), never from `command_for`.
     let c = Action::CalendarNewEvent { title: "Review".into(), date: "tomorrow".into(), time: "15:00".into(), minutes: None, guests: vec![] };
-    match command_for(OpKind::CalendarOpen, &c, w.as_ref()) {
-        Ok(Command::CalOpen { url }) => assert_eq!(url, ok_url(cal_url("Review", "tomorrow", "15:00", None, w.as_ref()))),
-        other => panic!("expected CalOpen, got {other:?}"),
-    }
-    let past = Action::CalendarNewEvent { title: "x".into(), date: "2026-11-14".into(), time: "09:00".into(), minutes: None, guests: vec![] };
-    assert_eq!(command_for(OpKind::CalendarOpen, &past, w.as_ref()), Err(Res::PastTime));
+    assert_eq!(command_for(OpKind::CalendarSave, &c, w.as_ref()), Err(Res::Failed), "command_for builds no Calendar command any more");
 }
 
 // ---------- A10: exact outputs, shared with the extension tests (round trip) ----------
