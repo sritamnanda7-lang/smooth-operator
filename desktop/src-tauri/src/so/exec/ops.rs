@@ -65,16 +65,12 @@ fn cal_dates(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
     format!("{}/{}", stamp(start), stamp(end))
 }
 
-/// The plain editor URL (step 6, no guests). Errors: PastTime, NoSuchTime, TooFar, Failed.
+/// The plain editor URL (step 6, no guests); tests only now (`cal_frozen` builds the shipped URL). Errors: PastTime, NoSuchTime, TooFar, Failed.
+#[cfg(test)]
 pub fn cal_url(title: &str, date: &str, time: &str, minutes: Option<u16>, wall: &dyn WallClock) -> Result<String, Res> {
     let (_, start, end, _) = cal_times(date, time, minutes, wall)?;
     with_params(CAL_BASE, &[("action", "TEMPLATE"), ("text", title), ("dates", &cal_dates(start, end))]).ok_or(Res::Failed)
 }
-
-// `cal_url` is read by tests only now (`cal_frozen` builds the shipped URL); this reference keeps it compiled without an allow.
-const _: () = {
-    let _ = cal_url;
-};
 
 /// Most guests an event may carry (the extension refuses more).
 pub(crate) const MAX_GUESTS: usize = 10;

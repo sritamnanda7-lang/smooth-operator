@@ -372,6 +372,7 @@ fn email_ok(s: &str) -> bool {
     };
     let labels: Vec<&str> = domain.split('.').collect();
     (1..=64).contains(&local.chars().count())
+        && !local.contains([',', ';', '"', '<', '>'])
         && labels.len() >= 2
         && labels.iter().all(|l| (1..=63).contains(&l.len()) && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
 }

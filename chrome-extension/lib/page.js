@@ -95,8 +95,10 @@ export async function ytPlay(sel, expectedId) {
  */
 export function calClick(sel, which) {
   try {
+    if (location.hostname !== "calendar.google.com" || !location.pathname.includes("/r/eventedit")) return { s: "none" };
     const shown = (el) => {
-      for (let n = el; n && n.nodeType === 1; n = n.parentElement) if (getComputedStyle(n).display === "none") return false;
+      if (getComputedStyle(el).visibility === "hidden") return false;
+      for (let n = el; n && n.nodeType === 1; n = n.parentElement) if (getComputedStyle(n).display === "none" || n.getAttribute("aria-hidden") === "true") return false;
       return true;
     };
     let button = null;

@@ -372,7 +372,10 @@ impl Executor {
                     CAL_STOPPED_TEXT
                 }
             }
-            (OpKind::CalendarSave, Res::LinkTimeout | Res::Lost | Res::Deadline | Res::Ext(ResultCode::Timeout)) => CAL_SLOW_TEXT,
+            (
+                OpKind::CalendarSave,
+                Res::LinkTimeout | Res::Lost | Res::Deadline | Res::BadResult | Res::Ext(ResultCode::Timeout | ResultCode::Error | ResultCode::Cancelled),
+            ) => CAL_SLOW_TEXT,
             (OpKind::DocsOpen, Res::Stopped) => DOC_MAYBE_LEFT_TEXT,
             _ => return None,
         };

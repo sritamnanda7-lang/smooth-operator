@@ -29,4 +29,4 @@ export const MAX_MS = 120000;
 export const MAX_DAYS = 400;
 export const JOB_MAX = 75000; // longest a job may run: more than the slowest honest path (about 61 s), less than the app's 90 s
 export const CAL_SAVE_WAIT = 10000; // spike Y1: Save or Send closes the editor within 0.5 s; the job's deadline after the Save click is this + 2 s
-export const DOCS_READY = 15000; // spike Y2: how long a new Doc may take to show its caret after the editor URL
+export const DOCS_READY = PAGE_WAIT; // unused alias: docs_open measures ready inside the same PAGE_WAIT from the open (spike Y2)
